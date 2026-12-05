@@ -1,0 +1,129 @@
+# Video Analysis & Production Breakdown Studio
+
+Phase 1: a deterministic foundation for breaking a video down into shots: probe, shot detection, reference frames, contact sheets, audio silence detection, manual correction, exports, a local web API. **No AI is involved unless you configure a provider.** Phase 2 adds optional semantic analysis (shot analysis, asset catalog, locations, narrative scenes, transcription/dialogue) through OpenAI-compatible providers. Phase 2 backend: complete; Phase 2 web UI: separate task, built from `docs/API.md`. Original Phase 1 note follows: no AI is involved; every result is reproducible and cached. Zero npm dependencies.
+
+Requirements: Node >= 22.13 (uses built-in `node:sqlite`), `ffmpeg` and `ffprobe` (>= 6, tested with 9.0.1) on `PATH` (override with `FFMPEG_PATH` / `FFPROBE_PATH`). Contact sheet labels use ffmpeg's `drawtext` + a system font; without them HTML sheets are generated instead (see `GET /api/capabilities`).
+
+```
+npm test                      # node:test, generates synthetic videos with ffmpeg (about 30 s)
+bin/video-studio help
+```
+
+## CLI quick start
+
+```
+bin/video-studio import "episode.mp4" --project show        # reference by path (originals are never modified); --copy / --symlink / --fast-hash
+bin/video-studio run --project show --audio                  # probe > detect > frames > contact_sheets (+ audio)
+bin/video-studio status
+bin/video-studio shots --review manual
+bin/video-studio detect --threshold 8 --min-duration 0.4     # re-detect (manual/reviewed shots are preserved)
+bin/video-studio detect --range 120-300                      # re-detect only a time range
+bin/video-studio shot split shot_0012 00:01:02.5             # also: merge, insert, remove, move, review, note
+bin/video-studio extract --frames 7 --guard-ms 150           # only stale shots are re-extracted
+bin/video-studio sheets --per-page 40
+bin/video-studio proxy && bin/video-studio previews --format gif
+bin/video-studio export --format json|csv|otio|ffmpeg|html|bundle
+bin/video-studio serve --port 8080                           # REST + SSE + media on 127.0.0.1
+```
+
+Phase 2 (optional; keys live in `~/.config/video-studio/providers.json`, mode 0600, or in `VIDEO_STUDIO_KEY_<ID>` env vars; override the directory with `VIDEO_STUDIO_HOME`):
+```
+bin/video-studio providers add openai --base-url https://api.openai.com/v1 --capabilities image_analysis,text_generation,speech_transcription \
+    --api-key-env OPENAI_API_KEY --model image_analysis=gpt-4o-mini --model text_generation=gpt-4o-mini --model speech_transcription=whisper-1 \
+    --price gpt-4o-mini=0.15,0.6                                # prices are USD per 1M tokens; unpriced models give cost "unknown", never a guess
+bin/video-studio providers test openai
+bin/video-studio providers use image_analysis openai:gpt-4o-mini      # per-project selection (also: text_generation, speech_transcription, ...)
+bin/video-studio cost estimate                               # pre-flight estimate for all AI stages (no network)
+bin/video-studio analyze --dry-run                           # estimate only;  analyze [--max-cost 2] runs it (resumable after a cap or Ctrl-C)
+bin/video-studio transcribe && bin/video-studio assets discover && bin/video-studio locations consolidate && bin/video-studio scenes identify
+bin/video-studio run --ai --max-cost 5                       # deterministic pipeline + all AI stages, with a cost pre-flight (--dry-run to just look)
+bin/video-studio assets list|proposals|merge|rename|confirm|reject ...   scenes list|merge|split|sheets   dialogue   spend
+bin/video-studio export --format srt|vtt|transcript|scenes_csv|catalog_json|catalog_csv
+```
+Plain `run` stays deterministic. AI stages without a provider print "skipped - provider not configured" and nothing else changes. Spending caps: `config set ai.limits.total_usd=5` (project) and `providers limit monthly_usd 20` (all projects).
+`--project` defaults to the most recently updated project. Projects live in `projects/<slug>/` (override with `--home <dir>` or `VIDEO_STUDIO_PROJECTS`). `prompts` and `generate` print a "not implemented" message (exit code 2). Ctrl-C cancels the running stage cleanly.
+
+## HTTP API
+`docs/API.md` is the authoritative contract (every endpoint, JSON shapes, SSE events, media URLs). Summary: `/api/projects[...]` (projects, sources, config, shots + edit ops, detect/extract/sheets/audio/proxy/previews/pipeline jobs, stage runs, exports, assets), `/api/events` (SSE), `/api/fs` (sandboxed file browser), `/media/<project>/...` (frames, sheets, video with Range). Binds `127.0.0.1`; Host/Origin checks; path traversal protected.
+
+## Web UI
+`bin/video-studio serve --port 8080` and open <http://127.0.0.1:8080/>. The UI is vanilla ES modules + native Web Components in `web/` (no build step, no npm dependencies); it is served by the same server, so the API, SSE and media share one origin.
+
+1. **Projects screen**: create a project from a server-side video path (type it or use *Browse...*, which uses `GET /api/fs`; import mode reference / symlink / copy, optional fast hash, optional default pipeline run) or open / delete an existing one.
+2. **Overview**: source metadata (resolution, fps, VFR, codecs, duration), shot statistics, Run pipeline / Detect / Extract / Contact sheets / Audio / Proxy / Retry, live per-stage progress (SSE) with cancel and errors, stage-run and job history (cached vs ran), settings form (`/config`), capabilities and the Export panel (json, csv, otio, ffmpeg, html, bundle).
+3. **Shots**: *Player* (video, transport, neighbouring-shot strip) or *Browser* (grid/list, text + field filters, sorting, multi-select, bulk review status, virtualised). The inspector (right) edits review status, notes and tags and offers split / merge / remove boundary / re-extract / re-detect range. The Canvas timeline (bottom) supports zoom, pan, scrub, range selection, boundary dragging and a context menu.
+4. **Contact sheets**: overall and per-shot sheets with paging, zoom and regenerate.
+5. Scenes, Characters, Locations, Props, Vehicles, Dialogue (Phase 2) and Prompts, Generated media (Phase 3) are labelled empty states; no mock data is ever shown. "Generate production prompt" is disabled ("requires an AI provider (Phase 3)").
+
+State lives in the URL hash (`#/project/<slug>/<page>/<shot_id>`, pages: overview shots sheets scenes characters locations props vehicles dialogue prompts generated export) so a reload restores it; zoom, layout sizes, grid/list, sort and loop/mute are kept in `localStorage` (`vs.prefs.v1`). Destructive operations (merge, remove boundary, delete project) use an in-page confirmation, never native dialogs.
+
+**Keyboard shortcuts** (press `?` in the app): `Space`/`K` play-pause, `L` play / faster, `J` back 1 s, `<-`/`->` frame step (Shift 1 s, Alt 10 frames), `[` `]` or `,` `.` previous/next shot, `Home`/`End`, `S` split at playhead, `B`/`Enter` insert boundary, `Delete` remove boundary, `M` merge next (Shift+M previous), `R` mark reviewed, `I`/`O` set range in/out, `D` re-detect range, `Esc` clear range, `+` `-` `0` zoom / fit, `F` follow playhead. Timeline: Ctrl/Cmd+wheel or pinch zooms, wheel pans, drag a track to select a range, drag a boundary to move it, double-click to insert a boundary, right-click for the context menu.
+
+**Component map** (`web/js/components/`): `vs-app` (shell, splitters, global keys) · `vs-titlebar` · `vs-sidebar` · `vs-welcome` + `vs-file-browser` · `vs-overview` (+ `vs-progress`, `vs-config-form`, `vs-export-panel`) · `vs-shots-page` (+ `vs-player`, `vs-shots`) · `vs-inspector` · `vs-timeline` · `vs-sheets` · `vs-phase-page` + `vs-empty-state` · `vs-export-page` · overlays `vs-toasts`, `vs-confirm`, `vs-lightbox`, `vs-shortcuts`, `vs-redetect`. Shared modules: `api.js` (REST client), `sse.js` (EventSource with reconnect/replay), `store.js` (state, event bus, routing, selection/time), `actions.js` (edits + jobs), `ui.js` (overlay entry points), `util/`.
+
+Test: `node --test test/web-smoke.test.js` (every file under `web/` is served with the right type and the static import graph resolves).
+
+## Subscription providers (Codex CLI, Claude Code CLI)
+
+Use your ChatGPT or Claude subscription instead of API tokens by shelling out to the official CLIs (sign in once in a terminal with `codex login` / `claude auth login`; no key is entered here).
+
+```
+video-studio providers detect                       # installed / version / logged in (no tokens shown)
+video-studio providers add codex  --kind codex-cli  [--command /path/codex] [--model m] [--batch-size 4]
+video-studio providers add claude --kind claude-cli [--allowed-tool Read] [--mcp-config /abs/file.json]
+video-studio providers test codex                   # one tiny real call (uses a little quota)
+video-studio providers limit -p myproj max_calls 200   # also max_tokens, total_usd, monthly_usd
+video-studio cost estimate --stages analyze         # calls, tokens, time; "subscription", never "$0"
+video-studio analyze --provider codex
+```
+
+The web UI has "Add Codex CLI" / "Add Claude Code CLI" on the AI & Providers page, with a status badge (Re-check), a tiny-call test button and call/token caps. Subscription usage has no per-token charge but counts against your plan's rate limits; on a rate-limit message the run pauses and can be resumed. Several shots are analysed per call because every CLI call has a large fixed overhead.
+
+Security: the app only spawns the CLIs and never reads or copies their credentials (`~/.codex/auth.json`, Claude keychain). API-key environment variables are removed from the child environment. Codex runs read-only and ephemeral; Claude may only `Read` the per-call folder of downscaled frames. `--mcp-config` / `mcp_config_path` is off by default and lets the model call those MCP servers' tools; enable it only for servers you trust.
+
+Real smoke test (opt-in, uses your subscription): `VS_REAL_CLI=1 npm run smoke:cli-providers [codex|claude]`. The normal test suite uses fake `codex` / `claude` shims (`test/helpers/fake-cli*.js`).
+
+Limitations: embeddings, transcription and diarization are not offered by the CLIs; latency is seconds per call; token counts come from what each CLI reports; estimates use a configurable per-call overhead.
+
+## Documentation
+* `docs/ARCHITECTURE.md` modules, stage interface, cache/hash rules, detection algorithm
+* `docs/SCHEMA.md` SQLite schema and migrations
+* `docs/INTERCHANGE.md` project directory layout, `project.json`, CSV, OTIO, ffmpeg, bundle
+* `docs/API.md` HTTP API
+
+## Architecture notes
+SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `shots/*/metadata.json` are derived. CLI and server share the same services. Stages are `probe > detect > frames > contact_sheets`, plus `audio`, `proxy`, `previews`; each run records stage version, config hash, source hash and upstream hashes, so unchanged inputs are a cached no-op and an edit to one shot re-runs only that shot. Timestamps are decoded PTS (VFR safe).
+
+## Roadmap
+* Phase 1 (this): deterministic shot breakdown, frames, sheets, audio silence, manual editing, exports, API + CLI.
+* Phase 2 (this backend): provider registry + OpenAI-compatible adapter, shot analysis, asset catalog and merge proposals, location consolidation, narrative scenes and sequences, transcription and dialogue, SRT/VTT/CSV/JSON exports, cost tracking and spending caps. The Phase 2 web UI is a separate task.
+* Phase 3: prompt generation and versioned prompt authoring (`prompts` stays unimplemented). Phase 4: image/video generation (interfaces only). Original Phase 2 note: stages are added to `src/stages/index.js` with `modelId` set.
+* Later: alternative detectors, richer exports (scene CSV/PDF), collaboration.
+
+## Extending
+**Add a detector** (e.g. PySceneDetect or TransNetV2; not shipped):
+```js
+import { registerDetector } from './src/detectors/index.js';
+registerDetector({
+  name: 'transnetv2', version: 1,
+  async detect({ path, source, ptsIndex }, config, { signal, onProgress, range }) {
+    // run your tool via spawn() with an argument array, map its frames to ptsIndex entries
+    return { boundaries: [{ time /* PTS seconds, a real frame PTS */, strength /* 0..1 */, kind: 'hard_cut', in_type: 'hard_cut', out_type: 'hard_cut', raw: { /* raw scores */ } }], meta: {} };
+  },
+});
+// then: video-studio detect --detector transnetv2   (or config detect.detector)
+```
+Min-duration enforcement, persistence, manual-shot preservation and caching are handled for you. Note `config.detect` keys are validated; add new keys to `DEFAULT_CONFIG.detect` in `src/config.js`.
+
+**Add a stage**: create `src/stages/<name>.js` exporting a stage object (see `docs/ARCHITECTURE.md`), register it in `src/stages/index.js`. Bump `version` when output semantics change; that invalidates caches.
+
+**Add a provider type**: implement the adapter interface documented in `src/providers/capabilities.js` (see `src/providers/openai-compatible.js`) and call `registerAdapterType(name, factory)` from `src/providers/registry.js`; users then add records with `type: "<name>"`. Keep credentials outside the project directory (they are read from `providers.json`/env only); exports redact secret-looking keys. Tests use a mock OpenAI server in `test/helpers/mock-openai.js` (never shipped as a feature).
+
+## Known limitations
+* **Phase 2** (see also `docs/ARCHITECTURE.md` "Honest gaps"): analysis quality is exactly the model's; the validator guarantees structure, enums and evidence rules, not truth. Camera movement/character action are only reported with >= 2 distinct frames. Scene detection is heuristic: on the synthetic test film (mock labels) it reaches precision/recall 1.0 with analysis and over-segments (precision 0.2, recall 1.0) from visual similarity alone; real footage will be harder, so scene boundaries are always explained and editable. Asset discovery groups by exact normalised label (no fuzzy auto-merge; merge proposals are suggestions), and wardrobe/location variants are manual only. No music/speech segmentation and no diarization beyond provider labels. Video-native model input is not implemented (ordered frames are sent instead). Cost figures are estimates; actual usage depends on provider tokenisation. `image_embedding` uses a deterministic local colour/histogram vector unless a CLIP-style endpoint is configured. Audio time is assumed equal to timeline time.
+* Dissolve detection is heuristic (lagged frame distance); on real animation it finds clear crossfades but can miss slow dissolves and occasionally flags fast palette shifts. Hard cuts rely on ffmpeg `scdet` (very reliable on real content; a cut immediately after another change can score low and is then caught by the lag-distance check).
+* Fade detection only recognises fades through black.
+* `-ss` seeking is relative to the container start; sources where audio and video start at very different times may be off by that difference (detection uses a 1 s preroll for ranges).
+* With `pipeline.concurrency > 1`, shot numbering across sources follows completion order (ids stay stable afterwards).
+* Imports hash the whole file synchronously (use `--fast-hash` / `hash: "fast"` for multi-GB files; it is a labelled fingerprint, not a content hash).
+* Frames of a re-detected or edited shot are deleted until `extract` runs again.

@@ -1,0 +1,28 @@
+/* Application shell: CSS grid (titlebar / sidebar / main / inspector / timeline). */
+vs-app { display: grid; position: relative; height: 100vh; min-width: 900px;
+  grid-template-columns: var(--side-w, 150px) minmax(0, 1fr) var(--insp-w, 264px);
+  grid-template-rows: 34px minmax(0, 1fr) var(--tl-h, 222px);
+  grid-template-areas: "title title title" "side main insp" "tl tl tl"; background: var(--bg); }
+vs-app[data-layout=page] { grid-template-columns: var(--side-w, 150px) minmax(0, 1fr) 0; grid-template-rows: 34px minmax(0, 1fr) 0; }
+vs-app[data-layout=home] { grid-template-columns: 0 minmax(0, 1fr) 0; grid-template-rows: 34px minmax(0, 1fr) 0; }
+vs-app[data-layout=page] .inspector, vs-app[data-layout=page] .timeline, vs-app[data-layout=page] .split,
+vs-app[data-layout=home] .inspector, vs-app[data-layout=home] .timeline, vs-app[data-layout=home] .split, vs-app[data-layout=home] .sidebar { display: none; }
+.titlebar { grid-area: title; background: var(--title); border-radius: 8px 8px 0 0; display: flex; align-items: center; padding: 0 12px; }
+.sidebar { grid-area: side; background: var(--panel); overflow: auto; padding: 8px 5px; }
+.main { grid-area: main; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); outline: none; }
+.page { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; } .page > * { flex: 1; min-height: 0; }
+.inspector { grid-area: insp; background: var(--panel); overflow: auto; border-left: 1px solid #12151a; }
+.timeline { grid-area: tl; background: var(--panel2); display: flex; flex-direction: column; min-height: 0; border-top: 1px solid #12151a; }
+.split { position: absolute; z-index: 20; } .split-v { top: 34px; bottom: var(--tl-h, 222px); right: calc(var(--insp-w, 264px) - 3px); width: 6px; cursor: col-resize; } .split-h { left: 0; right: 0; bottom: calc(var(--tl-h, 222px) - 3px); height: 6px; cursor: row-resize; }
+.split:hover { background: rgba(104,161,229,.35); }
+vs-app[data-loading] .main::after { content: "Loading project…"; position: absolute; inset: 34px 0 0 0; display: grid; place-items: center; background: rgba(21,24,30,.7); color: var(--text2); }
+
+.dots { display: inline-flex; gap: 5px; margin-right: 10px; } .dots i { width: 9px; height: 9px; border-radius: 50%; display: block; }
+.tb-title { font-size: 11px; font-weight: 700; color: #e4e7ed; letter-spacing: .02em; } .tb-title:hover { text-decoration: none; color: #fff; }
+vs-titlebar { display: contents; } .tb-spacer { flex: 1; } .tb-project { font-size: 10.5px; color: #9daabf; margin: 0 10px; } .tb-help { color: var(--muted); }
+.conn { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; margin-right: 6px; } .conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); } .conn-lost { color: #f1c27b; background: #4d4122; padding: 1px 8px; border-radius: 9px; } .conn-lost i { background: var(--warn); animation: pulse 1s infinite; } .conn-ok { color: #6f7c92; } @keyframes pulse { 50% { opacity: .3; } }
+.src-sel { max-width: 180px; margin-right: 6px; }
+
+vs-sidebar { display: block; } .nav-group { margin-bottom: 4px; } .nav-h { font-size: 8.5px; color: var(--dim); letter-spacing: .08em; padding: 8px 8px 4px; }
+.nav-item { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; border-radius: 3px; color: #d1d8e3; font-size: 11px; } .nav-item:hover { background: #242b36; text-decoration: none; } .nav-item.active { background: var(--nav-active); color: #fff; }
+.nav-count { color: #aab7cb; font-variant-numeric: tabular-nums; } .nav-phase { font-size: 8.5px; color: #8e7fb5; border: 1px solid #3b3257; border-radius: 3px; padding: 0 3px; }

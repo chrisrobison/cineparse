@@ -1,0 +1,498 @@
+# HTTP API (authoritative contract for the web frontend)
+
+Start: `bin/video-studio serve [--port 8080] [--host 127.0.0.1]`. Default bind is `127.0.0.1`. Everything is JSON unless noted. Base URL examples use `http://127.0.0.1:8080`.
+
+* **Project key** `:p` is the project **slug** (`GET /api/projects` -> `projects[].slug`).
+* **Times** are seconds (float) on the source PTS timeline. Request fields named `time`, `from`, `to` accept a number or a string (`"12.5"`, `"01:02.5"`, `"00:01:02.500"`).
+* **Long operations** (`detect`, `extract`, `sheets`, `audio`, `proxy`, `previews`, `pipeline/run`, `pipeline/retry`, `export` with `bundle`) return **202** with a `job`; progress and completion arrive over **SSE**; poll `GET .../pipeline/status` as fallback. **One job per project at a time**: starting another returns **409 `BUSY`**. Shot edits, source import, invalidate and project delete are also refused with 409 `BUSY` while a job runs.
+* **Cross-origin**: the server rejects non-GET requests whose `Origin` host differs from `Host`, and any request whose `Host` is not `127.0.0.1`/`localhost`/`[::1]` (unless bound to a non-loopback host). Serve the frontend from this server (`web/`), do not use a separate dev origin.
+
+## Errors
+
+Non-2xx responses: `{ "error": { "code": "BAD_REQUEST", "message": "human readable", "details": {...optional} } }`
+
+| status | codes |
+|---|---|
+| 400 | `BAD_REQUEST`, `BAD_JSON`, `BAD_PATH`, `BAD_NAME`, `NO_VIDEO`, `NOT_A_VIDEO`, `NOT_A_FILE`, `AMBIGUOUS_SOURCE`, `NO_SOURCES`, `UNKNOWN_STAGE`, `UNKNOWN_DETECTOR`, `NOT_PROBED` |
+| 403 | `FORBIDDEN` (path outside allowed roots, bad Host/Origin, symlink escape) |
+| 404 | `NOT_FOUND`, `FILE_NOT_FOUND`, `NO_JOB` |
+| 405 | `METHOD` |
+| 409 | `BUSY`, `EXISTS`, `CONFLICT`, `SOURCE_MISSING` |
+| 413 | `TOO_LARGE` (body > 1 MiB) |
+| 416 | (media Range not satisfiable, empty body) |
+| 500 | `INTERNAL`, `PROCESS_FAILED`, `STAGE_FAILED` |
+
+## Meta
+
+### `GET /api/health`
+`{ "ok": true, "version": "0.1.0", "node": "v22...", "projects_root": "/abs/projects", "time": "ISO" }`
+
+### `GET /api/capabilities`
+```json
+{ "ffmpeg": "ffmpeg version 9.0.1 ...", "drawtext": true, "font": "/System/Library/Fonts/Supplemental/Arial.ttf",
+  "contact_sheet_labels": "drawtext",            // or "html" when drawtext/font unavailable
+  "filters": { "scdet": true, "silencedetect": true, "xstack": true },
+  "detectors": [ { "name": "scdet", "version": 1 } ],
+  "stages": [ { "name": "probe", "version": 1, "deps": [], "scope": "source" }, ... ],
+  "default_pipeline": ["probe","detect","frames","contact_sheets"],
+  "export_formats": ["json","csv","otio","ffmpeg","html","bundle"],
+  "semantic_export_formats": ["srt","vtt","transcript","scenes_csv","catalog_json","catalog_csv"],   // Phase 2, accepted by POST /export
+  "ai_stages": ["analyze","transcribe","assets_discover","locations_consolidate","scenes_identify"],
+  "provider_capabilities": [ { "name": "image_analysis", "implemented": true, "...": "..." } ],
+  "adapter_types": ["openai-compatible"], "interchange_schema_version": 2 }
+```
+Stage names: `probe`, `detect`, `frames`, `contact_sheets`, `audio`, `proxy`, `previews` (deterministic) and the Phase 2 AI stages `analyze`, `transcribe`, `assets_discover`, `locations_consolidate`, `scenes_identify`. Each `stages[]` entry also carries `soft_deps` (stages that are ordered before it when requested in the same run, but not required) and `ai` (true = may call a provider; never run implicitly as a dependency). Provider-capability objects: `{ name, implemented, ... }` (`speaker_diarization` is passthrough only; `image_generation`/`video_generation` are interface-only placeholders for Phase 4 and cannot be selected).
+
+### `GET /api/fs?path=<abs dir>[&hidden=1]`
+Filesystem browser for choosing local videos. Without `path`: `{ path: null, parent: null, roots: [...], entries: [ {name, path, type:"dir"} ] }` (the roots). With `path`:
+`{ "path": "/real/abs", "parent": "/abs|null", "roots": [...], "entries": [ {"name","path","type":"dir"}, {"name","path","type":"video","size":123,"mtime":"ISO"} ] }` (dirs first, videos filtered by extension, dotfiles hidden unless `hidden=1`).
+**Restriction**: the symlink-resolved path must lie inside the allowed roots: `$VIDEO_STUDIO_ROOTS` (colon separated) or by default the user's home, the server's working directory, the OS temp dir and `/Volumes`. Otherwise **403**. The same roots gate `POST .../sources`.
+
+## Projects
+
+### `GET /api/projects`
+`{ "projects": [ { "name", "slug", "created_at", "updated_at", "schema_version", "sources": 1, "shots": 370, "duration": 1294.89 } ] }` (most recently updated first)
+
+### `POST /api/projects`  -> 201
+Body `{ "name": "My Show", "sources": [ { "path": "/abs/video.mp4", "mode": "reference|symlink|copy", "hash": "full|fast" } ] }` (`sources` optional; entries may be plain path strings). If any import fails the project is removed and the error returned. 409 `EXISTS` if the slug exists.
+Response: the project view (below) plus `"added": [ {...source, "duplicate": false} ]`.
+
+### `GET /api/projects/:p`  -> project view
+```json
+{ "project": { "name","slug","created_at","updated_at","schema_version":1,"sources":1,"shots":370,"duration":1294.89 },
+  "sources": [ <Source> ],
+  "config": { "probe":{}, "detect":{...}, "frames":{...}, "sheets":{...}, "audio":{...}, "proxy":{...}, "previews":{...}, "pipeline":{...} },
+  "job": { "running": false, "job": null, "history": [ <Job> ] } }
+```
+
+### `DELETE /api/projects/:p`  -> `{ "deleted": "slug" }` (removes the project directory; 409 while a job runs)
+
+### `GET /api/projects/:p/config` -> `{ "config": {...effective config...} }`
+### `PUT /api/projects/:p/config`
+Body `{ "config": { "detect": { "threshold": 8 } } }` (or the sections object directly). **Deep-merged** into the project defaults and persisted. Unknown sections/keys -> 400 with `details.allowed`. Returns `{ "config": {...effective...} }`. Emits SSE `config.changed`.
+Config defaults:
+```json
+{ "probe": {},
+  "detect": { "detector": "scdet", "threshold": 10, "width": 320, "min_duration": 0.5, "preroll": 1,
+              "fades": { "enabled": true, "black_luma": 16, "min_black_frames": 2, "contrast_luma": 40 },
+              "dissolves": { "enabled": true, "threshold": 20, "lag_seconds": 0.4, "path_ratio": 0.6, "contrast": 2.5 } },
+  "frames": { "positions": [0,0.25,0.5,0.75,1], "guard_ms": 100, "thumb_width": 320, "jpeg_quality": 2, "hash": "dhash",
+              "dup_distance": 4, "min_luma": 12, "min_stddev": 3, "retries_per_frame": 3, "concurrency": 4 },
+  "sheets": { "per_page": 30, "columns": 6, "cell_width": 320, "per_shot": true, "overall": true, "label_size": 14 },
+  "audio": { "sample_rate": 16000, "silence_db": -35, "silence_min": 0.5 },
+  "proxy": { "height": 480, "crf": 26, "preset": "veryfast", "audio_bitrate": "96k" },
+  "previews": { "format": "mp4", "max_seconds": 3, "width": 320, "fps": 12 },
+  "pipeline": { "concurrency": 1, "retries": 0 } }
+```
+
+## Sources
+
+`<Source>`:
+```json
+{ "id": "video_001", "filename": "x.mp4", "path_kind": "external|copied|symlink", "path": "...", "original_path": "...",
+  "size_bytes": 37221384, "hash": "<64 hex>", "hash_kind": "sha256|partial",
+  "duration": 1294.93, "start_time": 0, "end_time": 1294.89, "fps_avg": 29.97, "fps_r": 29.97, "is_vfr": false, "frame_count": 38808,
+  "width": 480, "height": 360, "sar": 1, "dar": 1.3333, "rotation": 0, "video_codec": "h264", "audio_codec": "aac", "bit_rate": 229950,
+  "has_audio": true, "probe": { ... } , "has_proxy": false, "created_at": "ISO",
+  "browser_playable": true, "video_url": "/media/<p>/video/video_001", "proxy_url": null }
+```
+`duration`, `end_time`, `fps_*`, `is_vfr`, `frame_count` are `null` until the `probe` stage has run. `end_time` is the true end of the last frame (use it as the timeline length).
+
+* `GET /api/projects/:p/sources` -> `{ "sources": [ <Source> ] }`
+* `GET /api/projects/:p/sources/:s` -> `{ "source": <Source> }`
+* `POST /api/projects/:p/sources` body `{ "path": "/abs/video.mp4", "mode": "reference|symlink|copy", "hash": "full|fast" }` -> **201** `{ "source": <Source>, "duplicate": false }`, or **200** with `"duplicate": true` when the same content hash is already in the project. Errors: 404 `FILE_NOT_FOUND`, 403 outside roots, 400 `NOT_A_VIDEO` / `NO_VIDEO`. The file is validated with ffprobe and hashed (streaming SHA-256) synchronously; large files make this call slow. No uploads: the path is server-side.
+
+## Shots
+
+`<Shot>`:
+```json
+{ "id": "shot_0083", "source_id": "video_001", "index": 78,
+  "start": 299.299, "end": 300.533567, "duration": 1.234567,
+  "start_timecode": "00:04:59.299", "end_timecode": "00:05:00.534", "start_frame": 8970, "end_frame": 9007,
+  "detection_score": 0.424975, "transition_in": "hard_cut", "transition_out": "hard_cut",
+  "review_status": "auto", "detector": "scdet",
+  "raw_scores": { "kind": "hard_cut", "detector": "scdet", "score": 16.999, "mafd": 17.009 },
+  "params": { "...detect config..." : 0, "range": null },
+  "notes": "", "tags": [], "revision": 2,
+  "thumbnail_url": "/media/<p>/shots/shot_0083/frames/03_middle.thumb.jpg",   // null until frames exist
+  "frames": [ <Frame> ],                                                         // omitted when ?frames=0
+  "created_at": "ISO", "updated_at": "ISO" }
+```
+`<Frame>`: `{ id, idx, role ("first"|"p25"|"middle"|"p75"|"last"|"pNN"), time, target_time, path, url, thumb_path, thumb_url, width, height, thumb_width, thumb_height, luma, dhash, ahash, redundant (bool), duplicate_of (frame id|null), flags ([] | "nudged" | "near_black" | "flat_or_blended") }`.
+`transition_*` in `hard_cut | fade_in | fade_out | dissolve | start | end | manual`; `review_status` in `auto | reviewed | manual` (`reviewed`/`manual` shots are locked against re-detection). Shot ids are stable and never reused but not necessarily in time order after re-detection or splits; **order by `start`/`index`**. `index` is 1-based within the source and renumbered after edits.
+
+### `GET /api/projects/:p/shots`
+Query: `source`, `from`, `to` (shots overlapping the time window), `review_status`, `transition` (matches in or out), `min_duration`, `max_duration`, `q` (substring of id/notes/tags), `has_frames` (`true|false`), Phase 2 filters (all optional, ANDed; they read the *effective* analysis, i.e. a user edit wins over the machine version): `location` (substring of the location label), `character`, `prop` (substring), `time_of_day`, `framing`, `angle`, `movement`, `lighting`, `interior_exterior` (exact enum values, see below), `has_analysis` (`true|false`), `analysis_status` (`ok|error`), `needs_review` (`true|false`), `asset` (catalog asset id, active links only), `scene` (scene id), `unassigned` (`true` = shots without a scene), `limit` (default 500, max 5000), `offset`, `frames=0` (omit frames for light listings).
+-> `{ "total": 370, "limit": 500, "offset": 0, "shots": [ <Shot> ] }` ordered by source then start.
+
+### `GET /api/projects/:p/shots/:id` -> `{ "shot": <Shot> }` (404 if unknown)
+
+### Edits (all synchronous, 409 `BUSY` during a job, 400 on invalid input, 404 unknown shot)
+Edited shots become `review_status: "manual"`; adjacent transitions become `"manual"`; the frames/previews of affected shots are deleted (re-create with `POST .../extract`); SSE `shots.changed` is emitted. Times snap to the nearest real frame PTS.
+
+| request | body | response |
+|---|---|---|
+| `PATCH /shots/:id` | any of `{ "review_status": "auto|reviewed|manual", "notes": "text", "tags": ["a"] }` | `{ "shot": <Shot> }` (no invalidation) |
+| `POST /shots/:id/split` | `{ "time": 3.0 }` (must be strictly inside the shot) | `{ "shots": [ <left (keeps id)>, <right (new id)> ] }` |
+| `POST /shots/:id/merge` | `{ "direction": "next" \| "prev" }` (default `next`) | `{ "shot": <merged, keeps the earlier shot's id>, "removed": ["shot_id"] }` |
+| `POST /shots/:id/move` | `{ "edge": "start" \| "end", "time": 3.2 }` (moves the boundary shared with the previous/next shot; must stay strictly between the neighbours' outer edges) | `{ "shots": [ <a>, <b> ] }` |
+| `POST /boundaries` | `{ "source": "video_001", "time": 9 }` (`source` optional when the project has one) | **201** `{ "shots": [left, right] }` |
+| `POST /boundaries/remove` | `{ "source": "video_001", "time": 9 }` (boundary at that frame; merges with previous) | `{ "shot": <merged>, "removed": [ids] }` |
+
+## Processing (all -> **202** `{ "job": <Job> }`)
+
+Common body fields: `source` (one id) or `sources` (array) - optional; omitted = all sources (single-source ops like `detect` need `source` when the project has several, else 400 `AMBIGUOUS_SOURCE`); `config`: **sectioned** overrides for this run only, e.g. `{ "detect": { "threshold": 8 } }` (validated like PUT config; anything else is 400); `persist: true` additionally stores `config` as project defaults; `force: true` ignores caches.
+Dependencies are run automatically (`detect` runs `probe` first, etc.).
+
+| endpoint | body extras | notes |
+|---|---|---|
+| `POST /detect` | `range`: `{ "from": 10, "to": 60 }` or `"10-60"` | full detect, or **range re-detection**: replaces only non-locked shots whose boundaries lie inside the range; needs an existing full detection. |
+| `POST /extract` | `shots`: `["shot_0001", ...]` | reference frames + thumbnails + hashes; only stale shots are processed. |
+| `POST /sheets` | `range`: `{ "from_shot": "shot_0010", "to_shot": "shot_0050" }` | contact sheets (per-shot + overall pages, or a range). |
+| `POST /audio` | | 16 kHz mono wav + silence intervals. |
+| `POST /proxy` | | H.264/AAC faststart proxy (`proxies/<source>.mp4`); then `Source.proxy_url` is set and `/media/<p>/video/<id>` serves it when the source is not browser playable. |
+| `POST /previews` | `shots`, `config: {previews: {format: "gif"}}` | animated per-shot previews (`shots/<id>/preview.mp4|gif`). |
+| `POST /pipeline/run` | `stages` (default `["probe","detect","frames","contact_sheets"]`), `force` (`true` or array of stage names), `retries`; Phase 2: `ai` (bool), `dry_run` (bool), `max_cost_usd`, `allow_unpriced` | full or partial pipeline. **The default run never calls a provider.** `ai: true` appends the five AI stages (`analyze, transcribe, assets_discover, locations_consolidate, scenes_identify`) and first computes a cost estimate: refuses with **402 `COST_LIMIT`** (no job is created; `error.details.estimate` carries the estimate) when the estimated cost exceeds `max_cost_usd`, or the remaining spend-cap budget, or is unknown while `max_cost_usd` is set (unless `allow_unpriced`). `dry_run: true` returns **200** `{ "dry_run": true, "stages", "ai_stages", "deterministic_stages", "estimate": <Estimate>|null, "note" }` and runs nothing. AI stages without a configured provider are reported as `skipped` (see Phase 2), never `failed`. |
+| `POST /pipeline/retry` | `retries` | re-run every stage whose latest run is `failed`/`skipped`. |
+| `POST /invalidate` | `{ "source", "from", "to", "stages": ["frames","contact_sheets","previews"] }` -> **200** `{ "invalidated_shots": [ids], "stages": [...] }` | selective cache invalidation for shots overlapping the range (synchronous, not a job). Next `extract`/`sheets` rebuilds only those. |
+
+`<Job>`: `{ "id": "a1b2c3d4", "kind": "pipeline|detect|extract|sheets|audio|proxy|previews|retry|export-bundle|analyze|transcribe|assets_discover|locations_consolidate|scenes_identify|scene_sheets", "status": "running|finished|finished_with_errors|failed|cancelled", "started_at": "ISO", "finished_at": "ISO|null", "results": null | [ { "stage","scope","status":"succeeded|cached|failed|skipped","run_id","error" } ], "error": null | "message" }`.
+
+* `POST /api/projects/:p/pipeline/cancel` -> `{ "job": <Job> }` (aborts ffmpeg; 404 `NO_JOB` if idle). Final status `cancelled`.
+* `GET /api/projects/:p/pipeline/status` ->
+`{ "stages": [names], "default_pipeline": [...], "latest_runs": [ { "id","stage","scope","status","progress","message","error","attempt","started_at","finished_at" } ] (latest per stage+scope), "failed": [ { "id","stage","scope","error" } ], "running": bool, "job": <Job>|null, "history": [ <Job> (last 20, newest first) ] }`
+* `GET /api/projects/:p/stage-runs?stage=&scope=&status=&limit=100` -> `{ "runs": [ { "id","stage","scope","stage_version","input_hash","config_hash","model_id","output_hash","deps":{},"status","progress","message","error","output":{},"attempt","started_at","finished_at" } ] }` (newest first). `status: "cached"` = skipped because inputs were unchanged.
+* `GET /api/projects/:p/log?limit=100&since=<event id>&type=` -> `{ "events": [ { "id","ts","level","type","stage","run_id","data" } ] }` (oldest first among the returned).
+
+## Assets, sheets, exports
+
+* `GET /api/projects/:p/assets[?kind=]` and `GET /api/projects/:p/sheets[?kind=overall|shot|range]` -> `{ "assets"|"sheets": [ { "id","kind","name","path","url","meta","created_at","updated_at","links":[{target_type,target_id,role}] } ] }`. Contact sheet `meta`: `{ source_id, kind, shots:[ids], page, pages, format:"jpg"|"html", cols }`; `url` is `/media/<p>/contact-sheets/...`.
+* `POST /api/projects/:p/export` body `{ "format": "json|csv|otio|ffmpeg|html|bundle" }` -> **200** `{ "format", "path": "/abs", "rel": "exports/shots.csv", "url": "/media/<p>/exports/shots.csv" | null, "files": [...]|undefined }` (`ffmpeg` writes a directory `exports/ffmpeg/`, `url` null); `bundle` -> **202** `{job}`; on completion `job.results` is the result object `{ format, path, rel, url, files }` (not an array) and `GET /exports` lists `bundle-<slug>-<ts>/`. Custom `out` paths are rejected over HTTP.
+* `GET /api/projects/:p/exports` -> `{ "exports": [ { "name","type":"file|dir","size","mtime","url" } ] }`
+
+## Media (GET/HEAD only)
+
+| URL | content |
+|---|---|
+| `/media/<p>/video/<source_id>[?quality=auto\|source\|proxy]` | the video, **HTTP Range supported** (`206`, `Content-Range`, `Accept-Ranges: bytes`, suffix and open ranges, `416` when unsatisfiable). `auto` (default) serves the proxy only if it exists and the source is not browser-playable (h264/vp8/vp9/av1 + aac/mp3/opus/vorbis in mp4/mov/webm/mkv). The server resolves the path from the source id; arbitrary paths are never served. |
+| `/media/<p>/shots/<shot_id>/frames/01_first.jpg` | full-resolution frame (`Frame.url`) |
+| `/media/<p>/shots/<shot_id>/frames/01_first.thumb.jpg` | thumbnail (`Frame.thumb_url`, `Shot.thumbnail_url`) |
+| `/media/<p>/shots/<shot_id>/thumbnail.jpg` | shot thumbnail copy |
+| `/media/<p>/shots/<shot_id>/preview.mp4` or `.gif` | animated preview (after `previews`) |
+| `/media/<p>/contact-sheets/<name>.jpg` (`.html`) | contact sheets |
+| `/media/<p>/audio/<source_id>.wav`, `/proxies/<id>.mp4`, `/exports/<file>` | other generated media |
+
+Only the directories `proxies audio shots scenes assets contact-sheets transcripts generated exports` are served. `project.sqlite`, `sources/`, `cache/`, `logs/` and anything outside are never exposed; `..`, encoded `..`, backslashes and NUL are rejected (400/403/404) and symlink targets are re-checked against the project root. Image/media responses carry `ETag` and `Cache-Control: no-cache` (frames change when shots are edited; append `?v=<shot.revision>` if you want to bust caches yourself).
+
+Static frontend: any other `GET` path is served from `web/` (`/` -> `web/index.html`; extension-less unknown paths fall back to `index.html` when it exists; a small notice page is shown when `web/index.html` is missing).
+
+## Server-Sent Events: `GET /api/events[?project=<slug>]`
+
+`Content-Type: text/event-stream`. Each message:
+```
+id: 42
+event: stage.progress
+data: {"id":42,"type":"stage.progress","project":"sample","ts":"2026-12-04T02:56:43.053Z","data":{...payload...}}
+```
+`id` is a global monotonic counter; reconnect with the `Last-Event-ID` header (or `?last_id=`) to replay up to the last 500 events. A `: ping` comment is sent every 15 s. First message: `event: hello` with `data: {"type":"hello","ts","last_id","project"}` (not part of the ring buffer). With `?project=` only that project's events are delivered; without it all projects (`project` field says which).
+
+| event | payload `data` |
+|---|---|
+| `project.created` / `project.deleted` | `{ name, slug }` / `{ slug }` |
+| `config.changed` | `{ config }` |
+| `source.added` | `{ id, filename }` |
+| `job.started` / `job.finished` / `job.failed` / `job.cancelled` | `<Job>` |
+| `pipeline.started` | `{ stages, sources }` |
+| `pipeline.finished` | `{ stages, results: [ {stage,scope,status,run_id,error} ] }` |
+| `pipeline.failed` / `pipeline.cancelled` | `{ stages, error }` |
+| `stage.started` | `{ stage, scope, run_id, attempt }` |
+| `stage.progress` | `{ stage, scope, run_id, progress: 0..1, message }` (throttled ~150 ms) |
+| `stage.finished` / `stage.cached` | `{ stage, scope, run_id, output }` (`cached`: `{stage, scope, run_id}` when skipped by hash) |
+| `stage.failed` | `{ stage, scope, run_id, error, attempt, will_retry }` |
+| `stage.cancelled` | `{ stage, scope, run_id }` |
+| `shots.changed` | `{ op: "split\|merge\|move\|update\|detect", source_id, affected:[ids], removed:[ids], created:[ids] }` (detect: `{op, source_id, total, created, changed, removed, preserved_manual, range}`) - refetch the shot list |
+| `shots.invalidated` | `{ source_id, shots:[ids], stages }` |
+| `frames.updated` | `{ source_id, shots:[ids] }` - frames (re)generated |
+| `sheets.updated` | `{ source_id, sheets:[keys] }` |
+| `export.finished` | `{ format, rel }` |
+| `stage.skipped` | `{ stage, scope, run_id, reason, code: "PROVIDER_NOT_CONFIGURED" }` - an AI stage had no provider; not an error |
+| `cost.updated` | `{ call_id, stage, capability, provider, model, status: "ok\|error\|cancelled", cost_usd (null = unpriced), tokens_in, tokens_out, project_total_usd, project_month_usd, global_total_usd, global_month_usd }` (throttled to ~5/s; always sent for failed calls) |
+| `spend.cap_hit` | `{ scope: "project\|global", period: "total\|monthly", limit, spent, estimated (null if unknown), reason: "cap\|price_unknown", stage }` |
+| `analysis.updated` | `{ shot_id, status?, needs_review?, user_edited?, reverted? }` - refetch `GET /shots/:id/analysis` |
+| `assets.changed` | `{ op: "create\|update\|confirmed\|rejected\|proposed\|merge\|split\|link\|unlink\|image_add\|image_remove\|proposal_accept\|proposal_dismiss\|discover", ids:[asset ids], ... }` - refetch the catalog |
+| `catalog.proposals` | `{ open: <number of open merge proposals> }` |
+| `locations.updated` | `{ ids:[location asset ids] }` |
+| `scenes.changed` | `{ op: "identify\|create\|move\|split\|merge\|update\|delete\|sequence", ids:[scene ids], ... }` - refetch scenes |
+| `dialogue.changed` | `{ op: "transcribe\|add\|update\|delete\|speaker", ids:[dialogue ids], source_id }` |
+
+Phase 2 note: a `stage.finished` for an AI stage that stopped on a spend cap has `output.partial: true` and `output.message`; the matching `pipeline.finished.results[]` item then has `partial: true`.
+
+A typical frontend loop: open SSE for the project; on `shots.changed`/`frames.updated`/`sheets.updated` refetch `GET /shots`; on `stage.progress` update bars; on `job.*` refresh `pipeline/status`.
+
+## Phase 2: semantic analysis (providers, analysis, catalog, locations, scenes, dialogue)
+
+**Design rules the UI can rely on**
+
+* **Everything works without a provider.** AI stages (`analyze`, `transcribe`, `assets_discover`, `locations_consolidate`, `scenes_identify`) are *optional*. When a stage needs a provider that is not selected/configured, its stage run ends with `status: "skipped"`, `error`/`message` = `"provider not configured for <capability>: <reason>"` and a `stage.skipped` SSE event; the job still ends `finished` (not failed). Downstream stages of the same run are skipped with an explanatory message. `scenes_identify` and `assets_discover` (edits) work with no provider at all; `scenes_identify` then uses only the signals it has (visual similarity, transitions, audio gaps, dialogue if present) and says which in each boundary's `reasons`.
+* **Database authoritative, manual edits sticky.** Machine output never overwrites a manual edit. Re-running a stage keeps: analysis edits (a new machine version is stored beside them and flagged `needs_review`), asset names/descriptions/status/merges/links, scene membership/names/summaries, dialogue text/speaker edits and deletions. Edits are allowed while a job runs (they are atomic and the machine pass never clobbers them); they do not return 409.
+* **Provenance.** Every analysis leaf is `{ "value": ..., "basis": "observed" | "inferred" | "unknown", "note"?: string }`. Enum fields are normalised by code (synonyms mapped, unknown values become `unknown` with a warning). Camera movement and character action require temporal evidence (>= 2 distinct frames): a single still always yields `unknown` regardless of what the model claimed.
+* **Costs.** Every provider call is stored (`provider_calls`: tokens, cost in USD from the configurable price table, latency, error, compressed raw response). A model with no price gives `cost_usd: null` (never guessed). Spending caps (project and global, total and monthly) are enforced *before* every call; hitting one stops the stage with `output.partial = true` and is resumable (finished work is cached).
+* Ids: `character_001`, `location_001`, `prop_001`, `vehicle_001`, ... (assets), `scene_001`, `sequence_001`, `dialogue_001`. IDs are never reused. Merged asset/scene ids stay resolvable (`GET` on a merged id returns the survivor in `resolved_id`; `GET /catalog/aliases`).
+* Errors use the standard envelope. Additional codes: `402 COST_LIMIT` (pre-flight), `409 EXISTS` (provider id taken), `501 NOT_IMPLEMENTED`.
+
+### Providers (user level, shared by all projects)
+
+Config file: `$VIDEO_STUDIO_HOME/providers.json` (default `~/.config/video-studio/providers.json`, mode 0600). API keys can instead come from the environment (`api_key_env` or `VIDEO_STUDIO_KEY_<ID>`; env wins). **No endpoint, export, log or event ever returns a key**: `api_key` is returned as `"********"`, headers as masked values; sending `"********"` back on update keeps the stored key.
+
+`<Provider>`:
+```json
+{ "id": "openai", "type": "openai-compatible", "name": "OpenAI", "base_url": "https://api.openai.com/v1",
+  "api_key": "********", "has_api_key": true, "key_source": "file|env|none", "api_key_env": null,
+  "capabilities": ["image_analysis","text_generation","speech_transcription","text_embedding","image_embedding"],
+  "models": { "image_analysis": "gpt-4o-mini" },                       // default model per capability
+  "prices": { "gpt-4o-mini": { "input_per_1m": 0.15, "output_per_1m": 0.6, "per_image": null, "per_minute": null, "per_call": null }, "*": {} },  // USD; "*" = fallback
+  "json_mode": "auto|json_schema|json_object|none",                    // auto: json_schema -> json_object -> plain text, learned per adapter
+  "token_param": "max_tokens|max_completion_tokens", "omit_temperature": false,
+  "timeout_ms": 120000, "max_retries": 2, "retry_base_ms": 500, "concurrency": 4, "max_upload_mib": 24,
+  "headers": { "X-Org": "********" },
+  "image_embeddings": { "path": "/embeddings_image", "style": "data_url_array|jina_objects" } }   // optional CLIP-style endpoint
+```
+`base_url` includes the version prefix (`.../v1`). A provider may only declare implemented capabilities (`image_analysis, text_generation, text_embedding, image_embedding, speech_transcription`); `image_embedding` requires `image_embeddings`. `video_analysis` (no portable API), `image_generation`, `video_generation` (Phase 4) are interface-only; `speaker_diarization` is passthrough (labels are used only if the transcription response really contains `segment.speaker`, otherwise `"unknown"`).
+
+| endpoint | body / result |
+|---|---|
+| `GET /api/providers` | `{ "providers": [<Provider>], "adapter_types": ["openai-compatible"], "capabilities": [...], "global_limits": { "total_usd": null, "monthly_usd": null }, "config_dir": "/abs" }` |
+| `POST /api/providers` -> 201 | `<Provider>` fields (`id` `[a-z0-9][a-z0-9_-]{0,39}` and `base_url` required) -> `{ "provider": <Provider> }`; 400 invalid, 409 `EXISTS` |
+| `GET /api/providers/:id` | `{ "provider": <Provider> }` (404) |
+| `PUT /api/providers/:id` | partial update (merged over the stored record) -> `{ "provider": <Provider> }` |
+| `DELETE /api/providers/:id` | `{ "deleted": id }` |
+| `POST /api/providers/:id/test` | calls `GET <base_url>/models`: `{ "ok": bool, "status": 200\|401\|null, "latency_ms", "message", "auth_ok": bool\|null, "models": [ids]\|null }` (always 200; failures are in `ok:false`, with the key redacted from `message`) |
+| `GET /api/ai/limits`, `PUT /api/ai/limits` `{ "limits": { "total_usd": 50, "monthly_usd": 10 } }` | global caps (`null` = none), stored in providers.json; spending across all projects is summed from an append-only ledger in the same directory |
+
+#### Subscription CLI providers (`codex-cli`, `claude-cli`)
+
+Two extra provider types run the vendor's official CLI and use its own OAuth login (ChatGPT / Claude subscription) instead of an API key. `kind` is accepted as an alias of `type`. The app only spawns the CLI (argument arrays, no shell); it never reads, copies or stores the CLI's credentials, and `api_key` / `base_url` are rejected for these types. Provider fields:
+
+```json
+{ "id": "codex", "type": "codex-cli", "kind": "codex-cli", "billing_mode": "subscription",
+  "command": null,                       // absolute path; null = find "codex" / "claude" on PATH
+  "model": null,                         // null = CLI default (no --model flag)
+  "capabilities": ["image_analysis","text_generation"],   // embeddings, transcription, diarization are rejected
+  "batch_size": 4, "concurrency": 1, "max_image_edge": 1024,   // shots per call; frames downscaled by ffmpeg (null/0 = original)
+  "timeout_ms": 180000, "max_retries": 1, "retry_base_ms": 2000,
+  "overhead_tokens": 15000, "seconds_per_call": 10,            // estimate inputs (claude-cli defaults 5000 / 8)
+  "extra_args": [],                      // allow-listed only: codex -c model_reasoning_effort|model_verbosity|model_reasoning_summary=..., claude --effort
+  "allowed_tools": ["Read"],             // claude-cli only; Read/Glob/Grep unless mcp_config_path is set
+  "mcp_config_path": null }              // claude-cli only; absolute existing file; off by default
+```
+
+* `GET /api/providers/detect?kind=codex-cli|claude-cli&command=<path>` -> `{ "detected": [ { kind, label, installed, path, version, logged_in: bool|null, auth_method, plan, detail, billing_warning, checked_at } ], "by_provider": { "<id>": <same> } }`. Runs `--version` and the CLI's own status command; never returns tokens, e-mail or organisation. `billing_warning` is set when the CLI is signed in with an API key (that would bill the API, not the subscription).
+* `POST /api/providers/:id/detect` -> the same object for one stored provider.
+* `POST /api/providers/:id/test` for CLI types does a real tiny round trip: `{ ok, installed, logged_in, latency_ms, usage: {input_tokens, output_tokens}, rate_limited, message }`. It consumes a little subscription quota.
+* `GET /api/providers` also returns `cli_kinds`.
+* Limits (`GET/PUT /api/ai/limits`, `PUT /api/projects/:p/ai` `limits`) accept `max_calls` and `max_tokens` (integers or `null`) next to `total_usd` / `monthly_usd`, per project and global. Subscription calls have no USD cost and are checked against these two instead; hitting one throws `SPEND_CAP` with `details.metric` = `calls` or `tokens`.
+* Spend: `<Spend>.subscription` = `{ "project": {calls, tokens_in, tokens_out}, "global": {calls, tokens} }`; `by_model` rows and `/ai/calls` rows carry `billing_mode` (`metered` | `subscription`); subscription calls have `cost: null` and are not counted as `unpriced`.
+* Estimate (`POST /api/projects/:p/ai/estimate`): subscription stages report `cost_usd: null` (never `0`), `billing_mode`, `est_seconds`; `calls = ceil(pending / batch_size)`; tokens include `overhead_tokens` per call. `total` adds `billing` (`subscription|metered|mixed|none`), `subscription` (`{calls, tokens}`), `est_seconds`; the estimate adds `usage_caps` and `within_usage_caps`.
+* Stage output `stopped` is `spend_cap | usage_cap | rate_limited` (status stays `succeeded` with `partial: true`, resumable by re-running). A CLI rate-limit message pauses the run (event `stage.rate_limited`); an auth failure (for example `oauth_org_not_allowed`) fails the run once with the CLI's message verbatim and is not retried.
+
+### Per-project AI selection, cost, spend
+
+* `GET /api/projects/:p/ai` -> `{ "selection": { "<capability>": { "provider": "id", "model": "name" } }, "resolved": [ { "capability", "selected": {provider,model}|null, "configured": bool, "reason": string|null, "price_known"?: bool } ], "limits": { "total_usd", "monthly_usd" }, "spend": <Spend> }` (`resolved` lists every selectable capability: `image_analysis, text_generation, text_embedding, image_embedding, speech_transcription`).
+* `PUT /api/projects/:p/ai` body `{ "selection"?: { "image_analysis": { "provider": "openai", "model": "gpt-4o-mini" }, "text_generation": null, ... }, "limits"?: { "total_usd": 5, "monthly_usd": null } }` -> same shape as GET. `selection` **replaces** the whole selection (omit or `null` a capability to unselect it); a missing `model` falls back to the provider's `models[capability]`. Unknown capability -> 400. The selection is also visible in `config.ai.selection` (ids and model names only).
+* `GET /api/projects/:p/ai/spend` -> `<Spend>`:
+```json
+{ "month": "2026-12",
+  "project": { "total_usd": 0.0123, "month_usd": 0.0123, "calls": 12, "unpriced_calls": 0, "tokens_in": 9000, "tokens_out": 3000 },
+  "global":  { "total_usd": 1.2, "month_usd": 0.4, "calls": 120 },
+  "by_model": [ { "provider", "model", "capability", "calls", "tokens_in", "tokens_out", "cost_usd": null|number, "errors" } ],
+  "limits": { "project": { "total_usd": null, "monthly_usd": null }, "global": { "total_usd": null, "monthly_usd": null } } }
+```
+* `GET /api/projects/:p/ai/calls?stage=&capability=&status=&provider=&limit=100&offset=` -> `{ "calls": [ { id, provider, model_id, capability, stage, unit_id, status: "ok|error|cancelled", tokens_in, tokens_out, images, audio_seconds, cost (USD|null), cost_basis, latency_ms, attempts, error, response_path, response_bytes, created_at } ] }` (newest first).
+* `GET /api/projects/:p/ai/calls/:id` -> `{ "call": {...}, "response": { "request": {summary, no image bytes}, "response": <provider JSON>, "text", "error" } | null }` (stored gzip-compressed in `cache/provider_calls/<id>.json.gz`, capped at 512 KiB, with `{truncated:true}` when larger).
+* `POST /api/projects/:p/ai/estimate` body `{ "stages"?: [ai stage names] (default all five), "sources"?: [ids], "shots"?: [ids], "force"?: bool }` -> **200** `<Estimate>` (400 for a non-AI stage):
+```json
+{ "stages": [ { "stage": "analyze", "capability": "image_analysis", "configured": true, "provider": "openai", "model": "gpt-4o-mini",
+                "calls": 370, "input_tokens": 1200000, "output_tokens": 259000, "images": 1500, "audio_seconds": 0,
+                "units": { "shots_total": 370, "to_analyze": 370, "cached": 0, "no_frames": 0 },
+                "assumptions": ["...human readable..."], "cost_usd": 0.33 | null, "price_known": true } ],
+  "total": { "calls", "input_tokens", "output_tokens", "images", "audio_seconds", "cost_usd": number|null, "cost_usd_known_part", "unpriced_stages": [] },
+  "currency": "USD", "unconfigured": [ { "stage", "capability" } ], "resolved": [...], "spend": <Spend>,
+  "remaining_budget_usd": null|number, "within_caps": true|false|null, "note": "..." }
+```
+Only work that is still pending is counted (cached units cost nothing). `cost_usd: null` means an unpriced model; never a guess. The estimate performs no network calls.
+
+### Running AI stages (all -> **202** `{ "job": <Job> }`)
+
+Common body: `sources`/`source` (analyze, transcribe), `shots` (analyze), `force` (bool), `config` (per-run overrides, sectioned: `analyze`, `transcribe`, `assets`, `locations`, `scenes`), `persist` (save `config`), `allow_unpriced` (bool: proceed under a spend cap with an unpriced model), `dry_run` (bool: **200** `{ "dry_run": true, "estimate": <Estimate> }` instead of a job).
+
+| endpoint | stage | notes |
+|---|---|---|
+| `POST /api/projects/:p/analyze` | `analyze` | needs `image_analysis`. Per shot: picks <= `analyze.max_frames` (default 5) frames in time order after dropping frames flagged redundant by the perceptual hash, sends them with the versioned prompt, validates (hand-written strict validator), repairs **once** on invalid output (text-only call), else stores the error (`status:"error"`, raw kept, nothing stored as truth). Cached per shot by (frames hash, shot boundaries, prompt version, model, config hash). Concurrency `analyze.concurrency` (2). |
+| `POST /api/projects/:p/transcribe` | `transcribe` | needs `speech_transcription`; uses the Phase 1 wav (runs `audio` first). Overlapping windows (`transcribe.chunk_seconds` 600, `overlap_seconds` 5, shortened to stay under `max_upload_mib`), stitched in the middle of each overlap. Per-chunk cache => resumable after a cap/cancel. Existing manual dialogue is kept. Sources without audio: no-op. |
+| `POST /api/projects/:p/catalog/discover` | `assets_discover` | deterministic (+ optional text model for ambiguous pairs, + optional embeddings). Creates **proposed** assets and merge proposals; never merges. |
+| `POST /api/projects/:p/locations/consolidate` | `locations_consolidate` | builds/updates location profiles (description by the text model when selected, else deterministic). |
+| `POST /api/projects/:p/scenes/identify` | `scenes_identify` | deterministic scoring + optional text-model adjudication of near-threshold cuts and scene titles/summaries. Works with no provider. |
+| `POST /api/projects/:p/scenes/sheets` | (job `scene_sheets`) | body `{ "scenes"?: [ids], "force"?: bool }`; one contact sheet per scene (`scenes/<scene_id>.jpg`, same renderer as Phase 1). |
+
+Stage dependencies: `analyze` <- `frames`; `transcribe` <- `audio`; `assets_discover` <- `analyze`; `locations_consolidate` <- `assets_discover`; `scenes_identify` <- `frames`, soft: `analyze, assets_discover, audio, transcribe`. AI stages are never run implicitly as a dependency of a deterministic stage. When an upstream stage was skipped, failed or stopped on a cap, downstream stages of the same run are skipped.
+
+`stage_runs`/`job.results[]` items for a capped stage: `{ stage, scope, status: "succeeded", partial: true, message: "stopped: project total spending cap reached ... re-run to resume" }`; `stage_runs.output` has `{ partial: true, stopped: "spend_cap", cap: {scope,period,limit,spent,estimated,reason,stage}, analyzed, cached, calls_skipped_cap, ... }`. Re-running resumes (only unfinished units call the provider).
+
+### Shot analysis
+
+`<Analysis>` (the `analysis` / `machine` / `user` value; every leaf is `<Tag> = {value, basis, note?}`):
+```json
+{ "schema_version": 1, "shot_id": "shot_0001",
+  "description": <Tag text>,
+  "location": { "label": <Tag>, "candidate_id": "location_003|null (derived from the catalog)", "interior_exterior": <Tag>, "view_direction": <Tag>,
+                "architecture": [<Tag>], "furniture": [<Tag>], "entrances_exits": [<Tag>],
+                "spatial_relations": [ { "subject": "desk", "relation": "left_of", "object": "door", "basis": "observed|inferred" } ] },
+  "characters": [ { "label": <Tag>, "character_id": "character_002|absent (derived)", "position": <Tag>, "expression": <Tag>, "action": <Tag>, "wardrobe": <Tag> } ],
+  "camera": { "framing": <Tag enum>, "angle": <Tag enum>, "movement": <Tag enum>, "lens_category": <Tag enum> },
+  "lighting": { "type": <Tag enum>, "quality": <Tag enum>, "direction": <Tag enum> },
+  "time_of_day": <Tag enum>, "props": [<Tag>], "vehicles": [<Tag>], "foreground": <Tag>, "background": <Tag>, "visual_effects": [<Tag>], "confidence": 0.0-1.0|null }
+```
+Enums (`unknown` is always allowed): `framing` extreme_wide, wide, full, medium_wide, medium, medium_close, close_up, extreme_close_up, over_the_shoulder, insert; `angle` eye_level, low, high, overhead, dutch; `movement` static, pan, tilt, zoom, dolly, tracking, handheld, crane; `lens_category` wide, normal, telephoto, macro, fisheye; `lighting.type` natural, artificial, mixed, practical, neon, firelight, moonlight; `lighting.quality` hard, soft, high_key, low_key, flat, dramatic; `lighting.direction` front, back, side, top, bottom, ambient, mixed; `time_of_day` dawn, morning, day, afternoon, dusk, night; `interior_exterior` interior, exterior, mixed; `spatial_relations[].relation` left_of, right_of, in_front_of, behind, next_to, opposite, above, below, inside.
+
+`<AnalysisView>` (all analysis endpoints):
+```json
+{ "shot_id": "shot_0001", "exists": true, "status": "ok|error", "error": null|"...",
+  "analysis": <Analysis> | null,        // EFFECTIVE version = user edit if present, else machine
+  "machine": <Analysis> | null, "user": <Analysis> | null, "user_edited": false, "user_edited_at": null,
+  "needs_review": false,                // a newer machine version exists beside a user edit
+  "stale": { "boundaries": false, "frames": false, "prompt": false, "model": false|null, "any": false } | null,   // would a re-run recompute it? (model: null when no provider is selected)
+  "meta": { "provider": "openai", "model": "openai:gpt-4o-mini", "prompt_version": "analyze_shot@1", "analyzed_at": "ISO", "input_hash": "...",
+            "evidence": { "temporal": "multi_frame|static_by_hash|single_frame", "frames_sent": 3, "frame_ids": [], "frames_total": 5, "frame_times": [], "repaired": false, "warnings": [] } },
+  "warnings": ["camera.angle: normalised \"eye level\" -> eye_level"] }
+```
+When no analysis exists: `{ "shot_id", "exists": false, "status": null, "analysis": null, "machine": null, "user": null, "user_edited": false, "needs_review": false, "stale": null, "error": null }`.
+
+* `GET /api/projects/:p/shots/:id/analysis` -> `<AnalysisView>` (404 unknown shot).
+* `PUT /api/projects/:p/shots/:id/analysis` body `{ "analysis": <full Analysis> }` or `{ "patch": { ...partial deep-merged onto the effective version... } }` -> `<AnalysisView>` + `validation_warnings: []`. Validated like model output: structural errors -> **400** `{ error: { code: "BAD_REQUEST", details: { errors: [...] } } }`; unknown enum values are normalised to `unknown` with a warning. A patch needs an existing analysis (else send a full document).
+* `POST /api/projects/:p/shots/:id/analysis/review` body `{ "action": "keep" | "accept" }` -> `<AnalysisView>`: `keep` = clear the review flag and keep my edit; `accept` = drop my edit and use the new machine version.
+* `DELETE /api/projects/:p/shots/:id/analysis/edit` -> `<AnalysisView>` (drop the user edit, back to the machine version; 400 if none).
+* `GET /api/projects/:p/analysis?source=&status=&needs_review=&user_edited=&limit=500&offset=` -> `{ "analyses": [<AnalysisView>] }` (only shots that have a row; use `GET /shots?has_analysis=false` for the rest).
+* Derived file: `shots/<id>/analysis.json` (`{schema:"video-studio.shot-analysis", derived:true, analysis, machine, meta, raw: {text}|null, ...}`); edits to it are ignored.
+
+### Asset catalog
+
+Types: `character, wardrobe_variant, location, location_variant, interior_set, exterior_set, prop, vehicle, creature, background_element`. Status: `proposed` (machine-found, unreviewed), `confirmed`, `rejected` (hidden from lists/scenes, but remembered so discovery never re-proposes it). `origin`: `discovered | manual | split`. Discovery only proposes `character, location, prop, vehicle`; `wardrobe_variant, location_variant, interior_set, exterior_set, creature, background_element` exist as manual-only types (no automatic variant discovery is implemented).
+
+`<Asset>`:
+```json
+{ "id": "character_001", "type": "character", "name": "Fry", "description": "", "status": "proposed|confirmed|rejected",
+  "name_edited": false, "description_edited": false, "origin": "discovered|manual|split", "parent_id": null, "merged_into": null,
+  "meta": {}, "created_at": "ISO", "updated_at": "ISO",
+  "images": [ { "id": 1, "kind": "upload|shot_frame", "path": "assets/characters/character_001/001.jpg", "url": "/media/<p>/assets/characters/character_001/001.jpg", "shot_id": null, "frame_id": null, "note": null, "created_at": "ISO" } ],   // upload = user file; shot_frame = a Phase 1 frame (send shot_id/frame_id, no body)
+  "thumbnail_url": "...|null",
+  "stats": { "shots": 3, "screen_time_seconds": 4.5,                         // DERIVED from the active shot links, never stored
+            "first_appearance": { "shot_id", "source_id", "start" } | null, "last_appearance": { "shot_id", "source_id", "start", "end" } | null },
+  "children": ["location_005"] }
+```
+`GET /catalog/assets/:id` additionally has (`detail`): `links: [ { shot_id, role: "appears|setting|present", confidence, basis, bbox, origin: "auto|manual", state: "active|unlinked", start, end, duration, source_id, thumbnail_url } ]` (`unlinked` = a tombstone: the user removed an automatic link and discovery must not recreate it), `aliases: [merged ids]`, `proposals: [<Proposal>]` (open ones involving it), `labels: [normalised labels that resolve to this asset]`.
+
+`<Proposal>`: `{ id (int), type, a: { id, name, type, status, thumbnail_url, shots }, b: {...}, score: 0..1, rationale: { label_similarity, visual_similarity|null, visual_kind: "local-visual-features|provider-embedding", co_occurring_shots: [], matched_labels: [], weights, factors: ["human readable"] }, method: "deterministic|llm", llm_verdict: null|{ verdict: "same|different|uncertain", confidence, reason }, status: "open|accepted|dismissed", dismissed_by: null|"user"|"llm", created_at, updated_at }`. **Proposals never merge anything by themselves.** Two characters that appear in the same shot are heavily penalised (they cannot be the same person).
+
+| endpoint | notes |
+|---|---|
+| `GET /catalog/assets?type=&status=&q=&parent_id=&include_merged=true` | -> `{ "assets": [<Asset>], "types": [...] }` (merged assets are hidden unless `include_merged=true`; `rejected` ones are included unless you filter by `status`) |
+| `POST /catalog/assets` -> 201 | `{ type, name, description?, parent_id? }` -> `{ "asset": <Asset detail> }`; always `origin:"manual"`, `status:"confirmed"` |
+| `GET /catalog/assets/:id` | `{ "asset": <Asset detail>, "resolved_id": "survivor id" }` (a merged id returns the merged asset with `merged_into` set; use `resolved_id`) |
+| `PATCH /catalog/assets/:id` | `{ name?, description?, parent_id? }` -> `{ "asset": <Asset> }` (rename/description edits are sticky) |
+| `POST /catalog/assets/:id/confirm` / `/reject` / `/restore` | -> `{ "asset": <Asset detail> }` (`restore` = back to `proposed`) |
+| `POST /catalog/assets/:id/merge` | `{ "from": "<asset id>" }` -> `{ "asset" }`: `from` becomes an alias of `:id` (same type required), links/images/labels move over; both audited |
+| `POST /catalog/assets/:id/split` | `{ "shots": [ids], "name"?, "role"? }` -> **201** `{ "source": <Asset>, "created": <Asset> }`: moves the links of those shots to a new asset (sticky) |
+| `POST /catalog/assets/:id/link` / `unlink` | `{ "shot": id, "role"?, "confidence"?, "basis"? }` / `{ "shot": id, "role"? }` -> `{ "asset": <Asset detail> }`; manual links are sticky; unlinking an automatic link leaves a tombstone |
+| `POST /catalog/assets/:id/images?filename=ref.jpg&note=&shot_id=&frame_id=` | **raw image bytes as the request body** (`Content-Type: image/*`, max 15 MiB, validated by magic bytes: jpeg/png/webp/gif) -> **201** `{ "image": {id,kind,path,url,shot_id,frame_id,note,created_at} }`; stored under `assets/<characters|locations|props|vehicles|<type>s>/<id>/NNN.ext` |
+| `DELETE /catalog/assets/:id/images/:imageId` | -> `{ "removed": imageId }` (row and file) |
+| `GET /catalog/assets/:id/history?limit=100` | audit trail `[ { id, ts, actor: "user|system", op, entity_type, entity_id, data } ]` |
+| `GET /catalog/proposals?status=open&type=&asset=` | `{ "proposals": [<Proposal>] }` (highest score first) |
+| `POST /catalog/proposals/:id/accept` | `{ "keep"?: "a" \| "b" }` -> `{ "asset": <survivor> }` (merges the pair; survivor = `keep`, default `a`; 409 if not open) |
+| `POST /catalog/proposals/:id/dismiss` | -> `{ "proposal": <Proposal> }`; stays dismissed across re-discovery |
+| `GET /catalog/aliases` | `{ "aliases": { "<merged id>": "<survivor id>" } }` |
+
+### Locations
+
+* `GET /api/projects/:p/locations` -> `{ "locations": [ { "asset": <Asset>, "profile": <LocationProfile> } ] }` (non-rejected, non-merged assets of types `location, location_variant, interior_set, exterior_set`).
+* `GET /api/projects/:p/locations/:id` -> `{ "asset": <Asset detail>, "profile": <LocationProfile> }` (400 if the asset is not a location type).
+
+`<LocationProfile>`:
+```json
+{ "asset_id": "location_001", "name": "Planet Express office", "shots": 3, "appearances": 3, "analyzed_shots": 3,
+  "views": [ { "shot_id", "source_id", "start", "end", "thumbnail_url", "analyzed", "framing", "angle", "movement", "interior_exterior", "time_of_day", "lighting": {"type","quality","direction"}, "view_direction" } ],
+  "reference_views": [ <view> (distinct angle/framing/time combinations, max 12) ],
+  "organized": { "by_camera_angle": { "eye_level": ["shot_0001"] }, "by_framing": {}, "by_time_of_day": {}, "by_interior_exterior": {}, "by_lighting": {}, "by_view_direction": {} },
+  "elements": { "architecture": [ { "label", "shots": [ids], "count", "basis": "observed|inferred" } ], "furniture": [], "entrances_exits": [] },
+  "layout": null | { "status": "tentative", "elements": [ { "id": "e1", "label": "desk", "kind": "door|window|furniture|architecture", "status": "observed|inferred|unobserved", "shots": [ids] } ],
+                     "relations": [ { "a": "e1", "relation": "left_of", "b": "e2", "basis": "observed|inferred", "count": 2, "shots": [ids] } ],
+                     "conflicts": [ { "a", "b", "relation", "note" } ], "notes": ["..."] },
+  "layout_reason": "insufficient evidence for a layout: need at least 2 distinct spatial relations between at least 3 distinct elements; found 0 ..." | null,
+  "description": "text", "description_by": "deterministic|<provider:model>", "stale": false, "updated_at": "ISO|null", "input_hash": "..." }
+```
+`layout` is **only** built from spatial relations reported in shot analyses (thresholds `locations.min_relations` 2 and `locations.min_elements` 3); otherwise `layout: null` with `layout_reason`. No coordinates or scale are ever implied. Element `status`: `observed` = listed as seen, `inferred` = listed but only inferred, `unobserved` = appears only inside a relation. `appearances` = number of separate runs of consecutive shots (a location revisited in non-adjacent shots is one location with several appearances). `description_by` says whether the text came from the text model or the deterministic template (the model is only given the extracted facts and must not add any).
+
+### Scenes and sequences
+
+`<Scene>`:
+```json
+{ "id": "scene_001", "name": null, "summary": null, "source_id": "video_001", "sequence_id": null, "origin": "auto|manual", "merged_into": null,
+  "name_edited": false, "summary_edited": false,
+  "shot_ids": ["shot_0001"], "shot_count": 6, "start_shot_id", "end_shot_id", "start": 0, "end": 7.2, "duration": 7.2, "start_timecode": "00:00:00.000", "end_timecode": "00:00:07.200",
+  "location": { "asset_id", "name", "shots" } | null, "locations": [ { "asset_id", "name", "shots" } ], "characters": [ { "asset_id", "name", "shots" } ], "dialogue_lines": 12,
+  "pinned_shots": [ids],        // membership set by hand: re-identification keeps these in this scene
+  "boundary_before": { "score": 0.71, "threshold": 0.5, "decision": "boundary|continue", "reasons": [<Reason>] } | null,   // the cut before the scene's first shot
+  "thumbnail_url": "...|null", "contact_sheet_url": "/media/<p>/scenes/scene_001.jpg|null", "created_at", "updated_at",
+  "shots": [ { "id", "start", "end", "duration", "membership": "auto|manual", "boundary_before": { "score", "decision", "reasons" } | null } ]   // only with ?detail=1 and in single-scene responses
+}
+```
+`<Reason>`: `{ "signal": "location|characters|time_of_day|visual|audio|dialogue|establishing|transition|llm|manual", "weight": 0.3, "available": true, "evidence": 0..1|null, "detail": "human readable" }`. `evidence` is how strongly the signal says "a new scene starts here" (1 = strong); `available:false` signals are excluded from the weighted mean (a missing signal never dilutes the score). `score = sum(weight*evidence)/sum(weight of available signals)`; `decision = boundary` when `score >= threshold` (`scenes.threshold`, default 0.5) unless a dialogue line spans the cut (forced join). Shots are compared with the last `scenes.lookback` (4) shots of the open scene, and a cut to an unseen location is softened when the *next* shot returns to the open scene's location/look, so A-B-A-B intercutting stays one scene. `llm` reasons appear when the text model adjudicated a near-threshold cut (confidence >= `scenes.llm_min_confidence`). `manual` reasons mean the decision comes from a user edit or from pinned shots.
+
+| endpoint | notes |
+|---|---|
+| `GET /scenes?source=&sequence=&include_merged=true&detail=1` | `{ "scenes": [<Scene>] (by source, start), "unassigned_shots": <count> }` |
+| `POST /scenes` -> 201 | `{ "shots": [ids (one source)], "name"?, "summary"? }` -> `{ "scene": <Scene detail> }` (moves those shots into a new scene, pinned) |
+| `GET /scenes/:id` | `{ "scene": <Scene detail>, "resolved_id" }` |
+| `PATCH /scenes/:id` | `{ name?, summary?, sequence_id? }` (`null` clears; user text is never overwritten by the model) -> `{ "scene" }` |
+| `DELETE /scenes/:id` | `{ "deleted", "unassigned_shots": [ids] }` |
+| `POST /scenes/:id/move-shots` | `{ "shots": [ids] }` -> `{ "scene" }`; shots (and their unmoved neighbours) become pinned. A scene left empty is removed. |
+| `POST /scenes/:id/split` | `{ "at_shot": id }` -> **201** `{ "scenes": [<Scene>, <Scene>] }` (the new scene starts at `at_shot`; 400 at the first shot) |
+| `POST /scenes/:id/merge` | `{ "from": scene id }` -> `{ "scene" }` (`from` stays resolvable via `resolved_id`) |
+| `GET /scenes/boundaries?source=&decision=boundary|continue` | `{ "boundaries": [ { shot_id, prev_shot_id, source_id, score, threshold, decision, reasons } ] }` one per cut (keyed by the shot AFTER the cut) |
+| `GET /scenes/unassigned` | `{ "shots": [ { id, source_id, start, end } ] }` (new shots created by Phase 1 edits wait for the next `scenes_identify`) |
+| `GET/POST /sequences`, `PATCH/DELETE /sequences/:id` | `<Sequence>` = `{ id: "sequence_001", name, summary, scene_ids, start, end, created_at, updated_at }`; POST `{ name, summary?, scene_ids? }` -> 201 `{ "sequence" }`; PATCH `{ name?, summary?, scene_ids? }`; lists are `{ "sequences": [...] }` |
+| `GET /sequences/proposals` | `{ "proposals": [ { scene_ids, reasons: [...], note } ] }` runs of consecutive scenes sharing a location or characters (suggestions only) |
+
+Phase 1 interplay: `POST /shots/:id/split` makes the new shot join the scene of the shot it was split from; `merge` keeps the earlier shot's scene; shots created by re-detection are unassigned until `scenes_identify`; scenes left without shots are removed (their audit entry stays).
+
+### Dialogue and speakers
+
+Dialogue is independent of shots (lines span cuts). A line's shots are computed by time overlap (`with_shots=1` adds `shot_ids`; `shot=<id>` filters lines overlapping a shot). Audio time = timeline time. **Not implemented / not claimed:** music-vs-speech segmentation and speaker diarization (labels pass through only if the provider returns them; otherwise `"unknown"`); `sfx`/`music` lines exist only when the provider's own output marks them (`[MUSIC]`, `(door slams)`, `♪ ... ♪`).
+
+`<Line>`: `{ "id": "dialogue_001", "source_id", "start", "end", "text", "speaker_label": "unknown|SPEAKER_00|<edited>", "character_id": null|"character_001", "character_name", "confidence": 0..1|null (derived from avg_logprob when returned), "words": [ {word,start,end} ]|null, "edited": false, "origin": "machine|manual", "kind": "speech|music|sfx", "language": "en"|null, "machine_text": "original machine text"|null, "created_at", "updated_at", "shot_ids"?: [ids] }`.
+
+| endpoint | notes |
+|---|---|
+| `GET /dialogue?source=&from=&to=&q=&speaker=&character=&kind=&edited=true&shot=&with_shots=1&limit=1000&offset=` | `{ "total", "limit", "offset", "lines": [<Line>] }` ordered by time |
+| `POST /dialogue` -> 201 | `{ source_id, start, end, text, speaker_label?, character_id?, kind? }` -> `{ "line" }` (manual lines survive re-transcription) |
+| `PATCH /dialogue/:id` | `{ text?, speaker_label?, character_id?, kind?, start?, end? }` -> `{ "line" }`; marks `edited` (re-transcription keeps it and drops any new machine line overlapping it by > 50%) |
+| `DELETE /dialogue/:id` | `{ "deleted" }`; a machine line is tombstoned so re-transcription does not bring it back |
+| `POST /dialogue/:id/revert` | restores `machine_text` -> `{ "line" }` |
+| `GET /speakers?source=` | `{ "speakers": [ { source_id, label, lines, seconds, character_id, character_name } ] }` |
+| `PUT /speakers` | `{ "source": id, "label": "SPEAKER_00", "character_id": "character_001"|null }` -> `{ "speaker" }`; applies to all lines with that label (and future ones); the asset must be a character |
+| `POST /speakers/rename` | `{ "source", "from", "to" }` -> `{ "speakers" }` |
+| `GET /transcript?format=srt|vtt|json&source=` | direct download (`application/x-subrip`, `text/vtt`, JSON `{schema:"video-studio.transcript", lines, speakers}`); speech lines only for srt/vtt, prefixed `Name: ` when a character/speaker is known |
+
+### Exports (Phase 2 formats)
+
+`POST /api/projects/:p/export` accepts, besides the Phase 1 formats, `srt` (`exports/transcript.srt`), `vtt` (`transcript.vtt`), `transcript` (`transcript.json`), `scenes_csv` (`scenes.csv`: scene_id,name,summary,source_id,sequence_id,start,end,duration,start_timecode,end_timecode,shot_count,shot_ids,locations,characters,dialogue_lines), `catalog_json` (`catalog.json`, all assets incl. merged/rejected with links), `catalog_csv` (`catalog.csv`). Optional body `source` limits srt/vtt/transcript to one source. Response shape is the Phase 1 one (`{format, path, rel, url, files}`). `project.json` (schema_version 2) additionally contains `scenes`, `sequences`, `dialogue`, `speakers`, `shot_analysis`, `catalog` (+ merge proposals) and `location_profiles`; see INTERCHANGE.md. Exports never contain provider keys or headers.
+
+### Audit log
+
+`GET /api/projects/:p/audit?entity_type=asset|scene|dialogue|analysis|speaker|sequence&entity_id=&limit=100` -> `{ "entries": [ { id, ts, actor, op, entity_type, entity_id, data } ] }` (newest first). Every manual semantic edit is recorded.
+
+### Config sections added
+
+`GET/PUT /config` now also has: `ai { selection, limits{total_usd,monthly_usd} }`, `analyze { max_frames, dedup, image: "full|thumb", detail, temperature, max_output_tokens, expected_output_tokens, tokens_per_image, repair, concurrency }`, `assets { llm: "auto|off", propose_threshold 0.6, llm_band 0.45, llm_max_pairs 40, min_confidence 0.2, text_embedding_weight }`, `locations { llm, min_relations, min_elements }`, `scenes { threshold, lookback, weights{...}, visual_low, visual_high, silence_min, dialogue_gap, llm, llm_margin, llm_min_confidence }`, `transcribe { chunk_seconds, overlap_seconds, language, prompt, temperature, granularities, max_upload_mib, concurrency }`. Changing a value that is part of a stage's cache key (everything except `concurrency`, `expected_output_tokens`, `ai.limits`) invalidates that stage's cache on the next run, never manual data. `PUT /config` with `ai.selection` merges; use `PUT /ai` to remove a selection.
+
+## Not provided yet
+Prompt generation/versioned prompt editing (Phase 3) and image/video generation (Phase 4): no endpoints exist; unknown endpoints return 404 `NOT_FOUND`. CLI `prompts` and `generate` print "not implemented" (exit 2).

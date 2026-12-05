@@ -1,0 +1,153 @@
+// Thin client for the HTTP API described in docs/API.md. Every method returns parsed JSON or throws ApiError.
+export class ApiError extends Error {
+  constructor(message, { code = 'ERROR', status = 0, details } = {}) {
+    super(message); this.name = 'ApiError'; this.code = code; this.status = status; this.details = details;
+  }
+}
+
+async function req(method, path, body, { signal } = {}) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method, signal,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new ApiError('Cannot reach the server (is it running?)', { code: 'NETWORK' });
+  }
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+  if (!res.ok) {
+    const e = json?.error;
+    let msg = e?.message || `${method} ${path} failed (${res.status})`;
+    if (e?.details?.allowed) msg += ` (allowed: ${[].concat(e.details.allowed).join(', ')})`;
+    throw new ApiError(msg, { code: e?.code, status: res.status, details: e?.details });
+  }
+  return json;
+}
+const qs = (o) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o || {})) if (v !== undefined && v !== null && v !== '') p.set(k, v);
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+const P = (slug) => `/api/projects/${encodeURIComponent(slug)}`;
+
+export const api = {
+  health: () => req('GET', '/api/health'),
+  capabilities: () => req('GET', '/api/capabilities'),
+  fs: (path, hidden) => req('GET', `/api/fs${qs({ path, hidden: hidden ? 1 : '' })}`),
+  projects: () => req('GET', '/api/projects'),
+  createProject: (body) => req('POST', '/api/projects', body),
+  project: (s) => req('GET', P(s)),
+  deleteProject: (s) => req('DELETE', P(s)),
+  getConfig: (s) => req('GET', `${P(s)}/config`),
+  putConfig: (s, config) => req('PUT', `${P(s)}/config`, { config }),
+  addSource: (s, body) => req('POST', `${P(s)}/sources`, body),
+
+  shots: (s, q = {}) => req('GET', `${P(s)}/shots${qs({ limit: 5000, ...q })}`),
+  shot: (s, id) => req('GET', `${P(s)}/shots/${id}`),
+  patchShot: (s, id, body) => req('PATCH', `${P(s)}/shots/${id}`, body),
+  split: (s, id, time) => req('POST', `${P(s)}/shots/${id}/split`, { time }),
+  merge: (s, id, direction) => req('POST', `${P(s)}/shots/${id}/merge`, { direction }),
+  move: (s, id, edge, time) => req('POST', `${P(s)}/shots/${id}/move`, { edge, time }),
+  insertBoundary: (s, source, time) => req('POST', `${P(s)}/boundaries`, { source, time }),
+  removeBoundary: (s, source, time) => req('POST', `${P(s)}/boundaries/remove`, { source, time }),
+
+  detect: (s, body) => req('POST', `${P(s)}/detect`, body),
+  extract: (s, body) => req('POST', `${P(s)}/extract`, body),
+  sheets: (s, body) => req('POST', `${P(s)}/sheets`, body),
+  audio: (s, body) => req('POST', `${P(s)}/audio`, body),
+  proxy: (s, body) => req('POST', `${P(s)}/proxy`, body),
+  previews: (s, body) => req('POST', `${P(s)}/previews`, body),
+  pipelineRun: (s, body) => req('POST', `${P(s)}/pipeline/run`, body),
+  pipelineRetry: (s, body) => req('POST', `${P(s)}/pipeline/retry`, body),
+  cancel: (s) => req('POST', `${P(s)}/pipeline/cancel`, {}),
+  status: (s) => req('GET', `${P(s)}/pipeline/status`),
+  stageRuns: (s, q) => req('GET', `${P(s)}/stage-runs${qs(q)}`),
+  log: (s, q) => req('GET', `${P(s)}/log${qs(q)}`),
+  invalidate: (s, body) => req('POST', `${P(s)}/invalidate`, body),
+
+  sheetList: (s, kind) => req('GET', `${P(s)}/sheets${qs({ kind })}`),
+  exportProject: (s, format, extra) => req('POST', `${P(s)}/export`, { format, ...(extra || {}) }),
+  exports: (s) => req('GET', `${P(s)}/exports`),
+
+  // ---- Phase 2: providers (user level)
+  providers: () => req('GET', '/api/providers'),
+  createProvider: (body) => req('POST', '/api/providers', body),
+  updateProvider: (id, body) => req('PUT', `/api/providers/${encodeURIComponent(id)}`, body),
+  deleteProvider: (id) => req('DELETE', `/api/providers/${encodeURIComponent(id)}`),
+  testProvider: (id) => req('POST', `/api/providers/${encodeURIComponent(id)}/test`, {}),
+  detectProviders: (kind, command) => req('GET', `/api/providers/detect${kind ? `?kind=${encodeURIComponent(kind)}${command ? `&command=${encodeURIComponent(command)}` : ''}` : ''}`),
+  detectProvider: (id) => req('POST', `/api/providers/${encodeURIComponent(id)}/detect`, {}),
+  putGlobalLimits: (limits) => req('PUT', '/api/ai/limits', { limits }),
+  // ---- per-project AI
+  ai: (s) => req('GET', `${P(s)}/ai`),
+  putAi: (s, body) => req('PUT', `${P(s)}/ai`, body),
+  spend: (s) => req('GET', `${P(s)}/ai/spend`),
+  calls: (s, q) => req('GET', `${P(s)}/ai/calls${qs(q)}`),
+  estimate: (s, body) => req('POST', `${P(s)}/ai/estimate`, body),
+  analyze: (s, body) => req('POST', `${P(s)}/analyze`, body),
+  transcribe: (s, body) => req('POST', `${P(s)}/transcribe`, body),
+  discover: (s, body) => req('POST', `${P(s)}/catalog/discover`, body),
+  consolidate: (s, body) => req('POST', `${P(s)}/locations/consolidate`, body),
+  identifyScenes: (s, body) => req('POST', `${P(s)}/scenes/identify`, body),
+  sceneSheets: (s, body) => req('POST', `${P(s)}/scenes/sheets`, body || {}),
+  // ---- analysis
+  analyses: (s, q) => req('GET', `${P(s)}/analysis${qs({ limit: 5000, ...q })}`),
+  analysis: (s, id) => req('GET', `${P(s)}/shots/${id}/analysis`),
+  putAnalysis: (s, id, body) => req('PUT', `${P(s)}/shots/${id}/analysis`, body),
+  reviewAnalysis: (s, id, action) => req('POST', `${P(s)}/shots/${id}/analysis/review`, { action }),
+  revertAnalysis: (s, id) => req('DELETE', `${P(s)}/shots/${id}/analysis/edit`),
+  // ---- catalog
+  assets: (s, q) => req('GET', `${P(s)}/catalog/assets${qs(q)}`),
+  asset: (s, id) => req('GET', `${P(s)}/catalog/assets/${encodeURIComponent(id)}`),
+  createAsset: (s, body) => req('POST', `${P(s)}/catalog/assets`, body),
+  patchAsset: (s, id, body) => req('PATCH', `${P(s)}/catalog/assets/${encodeURIComponent(id)}`, body),
+  assetOp: (s, id, op, body) => req('POST', `${P(s)}/catalog/assets/${encodeURIComponent(id)}/${op}`, body || {}),
+  deleteImage: (s, id, img) => req('DELETE', `${P(s)}/catalog/assets/${encodeURIComponent(id)}/images/${img}`),
+  assetHistory: (s, id) => req('GET', `${P(s)}/catalog/assets/${encodeURIComponent(id)}/history?limit=100`),
+  proposals: (s, q) => req('GET', `${P(s)}/catalog/proposals${qs({ status: 'open', ...q })}`),
+  acceptProposal: (s, id, body) => req('POST', `${P(s)}/catalog/proposals/${id}/accept`, body || {}),
+  dismissProposal: (s, id) => req('POST', `${P(s)}/catalog/proposals/${id}/dismiss`, {}),
+  aliases: (s) => req('GET', `${P(s)}/catalog/aliases`),
+  location: (s, id) => req('GET', `${P(s)}/locations/${encodeURIComponent(id)}`),
+  // ---- scenes / sequences
+  scenes: (s, q) => req('GET', `${P(s)}/scenes${qs(q)}`),
+  scene: (s, id) => req('GET', `${P(s)}/scenes/${encodeURIComponent(id)}`),
+  createScene: (s, body) => req('POST', `${P(s)}/scenes`, body),
+  patchScene: (s, id, body) => req('PATCH', `${P(s)}/scenes/${encodeURIComponent(id)}`, body),
+  deleteScene: (s, id) => req('DELETE', `${P(s)}/scenes/${encodeURIComponent(id)}`),
+  moveShots: (s, id, shots) => req('POST', `${P(s)}/scenes/${encodeURIComponent(id)}/move-shots`, { shots }),
+  splitScene: (s, id, at_shot) => req('POST', `${P(s)}/scenes/${encodeURIComponent(id)}/split`, { at_shot }),
+  mergeScenes: (s, id, from) => req('POST', `${P(s)}/scenes/${encodeURIComponent(id)}/merge`, { from }),
+  sequences: (s) => req('GET', `${P(s)}/sequences`),
+  createSequence: (s, body) => req('POST', `${P(s)}/sequences`, body),
+  patchSequence: (s, id, body) => req('PATCH', `${P(s)}/sequences/${encodeURIComponent(id)}`, body),
+  deleteSequence: (s, id) => req('DELETE', `${P(s)}/sequences/${encodeURIComponent(id)}`),
+  sequenceProposals: (s) => req('GET', `${P(s)}/sequences/proposals`),
+  // ---- dialogue
+  dialogue: (s, q) => req('GET', `${P(s)}/dialogue${qs({ with_shots: 1, limit: 1000, ...q })}`),
+  addLine: (s, body) => req('POST', `${P(s)}/dialogue`, body),
+  patchLine: (s, id, body) => req('PATCH', `${P(s)}/dialogue/${encodeURIComponent(id)}`, body),
+  deleteLine: (s, id) => req('DELETE', `${P(s)}/dialogue/${encodeURIComponent(id)}`),
+  revertLine: (s, id) => req('POST', `${P(s)}/dialogue/${encodeURIComponent(id)}/revert`, {}),
+  speakers: (s, source) => req('GET', `${P(s)}/speakers${qs({ source })}`),
+  putSpeaker: (s, body) => req('PUT', `${P(s)}/speakers`, body),
+  renameSpeaker: (s, body) => req('POST', `${P(s)}/speakers/rename`, body),
+  transcriptUrl: (s, format, source) => `${P(s)}/transcript${qs({ format, source })}`,
+  audit: (s, q) => req('GET', `${P(s)}/audit${qs(q)}`),
+  /** Upload raw image bytes (File/Blob) as a reference image. */
+  async uploadImage(s, id, file, { note, shot_id } = {}) {
+    let res;
+    try {
+      res = await fetch(`${P(s)}/catalog/assets/${encodeURIComponent(id)}/images${qs({ filename: file.name, note, shot_id })}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+    } catch { throw new ApiError('Cannot reach the server (is it running?)', { code: 'NETWORK' }); }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(json?.error?.message || `Upload failed (${res.status})`, { code: json?.error?.code, status: res.status });
+    return json;
+  },
+};

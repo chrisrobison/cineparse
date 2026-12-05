@@ -1,0 +1,35 @@
+// Entry point: registers every custom element, then the app shell boots itself (vs-app reads the URL hash).
+import './store.js';
+import './sem.js';
+import './components/vs-toasts.js';
+import './components/vs-confirm.js';
+import './components/vs-dialog.js';
+import './components/vs-empty-state.js';
+import './components/vs-lightbox.js';
+import './components/vs-shortcuts.js';
+import './components/vs-titlebar.js';
+import './components/vs-sidebar.js';
+import './components/vs-file-browser.js';
+import './components/vs-welcome.js';
+import './components/vs-progress.js';
+import './components/vs-config-form.js';
+import './components/vs-export-panel.js';
+import './components/vs-export-page.js';
+import './components/vs-ai-run.js';
+import './components/vs-ai-page.js';
+import './components/vs-overview.js';
+import './components/vs-player.js';
+import './components/vs-shots.js';
+import './components/vs-shots-page.js';
+import './components/vs-sheets.js';
+import './components/vs-phase-page.js';
+import './components/vs-redetect.js';
+import './components/vs-inspector.js';
+import './components/vs-scenes-page.js';
+import './components/vs-asset-detail.js';
+import './components/vs-assets-page.js';
+import './components/vs-dialogue-page.js';
+import './components/vs-timeline.js';
+import './components/vs-app.js';
+
+window.addEventListener('unhandledrejection', (e) => console.error('Unhandled rejection:', e.reason));

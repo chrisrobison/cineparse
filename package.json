@@ -1,0 +1,19 @@
+{
+  "name": "cineparse",
+  "version": "0.1.0",
+  "description": "Video Analysis & Production Breakdown Studio - Phase 1 (deterministic foundation, no AI)",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "video-studio": "bin/video-studio"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "serve": "node bin/video-studio serve",
+    "smoke:cli-providers": "node scripts/smoke-cli-providers.mjs"
+  },
+  "dependencies": {}
+}

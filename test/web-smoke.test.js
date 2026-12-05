@@ -1,0 +1,93 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { join, dirname, resolve, relative, sep, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpDir, cleanup, newWorkspace } from './helpers.js';
+import { startServer } from '../src/server/server.js';
+
+const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+
+function walk(dir) {
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    return statSync(p).isDirectory() ? walk(p) : [p];
+  });
+}
+
+let dir, srv, base;
+before(async () => {
+  dir = tmpDir('vs-web-');
+  srv = await startServer({ port: 0, workspace: newWorkspace(dir) });
+  base = `http://127.0.0.1:${srv.port}`;
+});
+after(async () => { await srv.close(); cleanup(dir); });
+
+test('web/index.html exists and every file under web/ is served with the right content type', async () => {
+  assert.ok(existsSync(join(WEB, 'index.html')), 'web/index.html');
+  const files = walk(WEB).filter((f) => TYPES[extname(f)]);
+  assert.ok(files.length > 20, 'expected the frontend modules');
+  const root = await fetch(`${base}/`);
+  assert.equal(root.status, 200);
+  assert.match(root.headers.get('content-type'), /text\/html/);
+  for (const f of files) {
+    const url = '/' + relative(WEB, f).split(sep).join('/');
+    const r = await fetch(base + url);
+    assert.equal(r.status, 200, url);
+    assert.ok(r.headers.get('content-type').startsWith(TYPES[extname(f)]), `${url}: ${r.headers.get('content-type')}`);
+    assert.equal((await r.text()).length > 0, statSync(f).size > 0, `${url}: body`);
+  }
+});
+
+test('static import graph: every relative import resolves to an existing file and everything is reachable from index.html', () => {
+  const html = readFileSync(join(WEB, 'index.html'), 'utf8');
+  const entries = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => resolve(WEB, m[1]));
+  assert.ok(entries.length, 'index.html loads a module');
+  for (const m of html.matchAll(/<link[^>]+href="([^"]+\.css)"/g)) assert.ok(existsSync(resolve(WEB, m[1])), `css ${m[1]}`);
+  const seen = new Set(), missing = [];
+  const re = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"()]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const src = readFileSync(file, 'utf8');
+    for (const m of src.matchAll(re)) {
+      const spec = m[1] || m[2];
+      assert.ok(spec.startsWith('.') || spec.startsWith('/'), `${relative(WEB, file)}: bare import "${spec}" (no build system, no npm deps)`);
+      const target = spec.startsWith('/') ? join(WEB, spec) : resolve(dirname(file), spec);
+      if (!existsSync(target)) { missing.push(`${relative(WEB, file)} -> ${spec}`); continue; }
+      visit(target);
+    }
+  };
+  entries.forEach(visit);
+  assert.deepEqual(missing, []);
+  assert.ok(seen.size > 20, `import graph walked ${seen.size} modules`);
+  const orphans = walk(join(WEB, 'js')).filter((f) => f.endsWith('.js') && !seen.has(f));
+  assert.deepEqual(orphans.map((f) => relative(WEB, f)), [], 'unreachable modules');
+});
+
+const PHASE2 = [
+  'js/sem.js', 'js/ai-run.js', 'js/util/fmt.js', 'css/phase2.css',
+  'js/components/vs-dialog.js', 'js/components/vs-ai-run.js', 'js/components/vs-ai-page.js',
+  'js/components/vs-scenes-page.js', 'js/components/vs-assets-page.js', 'js/components/vs-asset-detail.js',
+  'js/components/vs-dialogue-page.js',
+];
+
+test('phase 2 modules exist, are linked from index.html or the import graph, and define their custom elements', () => {
+  const html = readFileSync(join(WEB, 'index.html'), 'utf8');
+  assert.match(html, /css\/phase2\.css/);
+  for (const f of PHASE2) assert.ok(existsSync(join(WEB, f)), f);
+  const main = readFileSync(join(WEB, 'js/main.js'), 'utf8');
+  for (const f of PHASE2.filter((p) => p.endsWith('.js') && p.includes('components/'))) {
+    assert.ok(main.includes('./' + f.slice(3)), `main.js imports ${f}`);
+    const src = readFileSync(join(WEB, f), 'utf8');
+    assert.match(src, /customElements\.define\(\s*'vs-[a-z-]+'/, `${f} defines an element`);
+  }
+});
+
+test('phase 2 UI never uses blocking browser dialogs', () => {
+  for (const f of walk(join(WEB, 'js')).filter((p) => p.endsWith('.js'))) {
+    const src = readFileSync(f, 'utf8');
+    assert.doesNotMatch(src, /(?<![.\w])(alert|confirm|prompt)\(/, `${relative(WEB, f)} uses alert/confirm/prompt`);
+  }
+});

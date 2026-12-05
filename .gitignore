@@ -1,0 +1,13 @@
+projects/*
+!projects/.gitkeep
+node_modules/
+.DS_Store
+*.log
+
+# Local media and runtime data
+*.mp4
+*.mov
+*.mkv
+shots/
+.DS_Store
+node_modules/
