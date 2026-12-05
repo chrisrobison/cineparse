@@ -1,6 +1,12 @@
-# Video Analysis & Production Breakdown Studio
+# cineparse
 
-Phase 1: a deterministic foundation for breaking a video down into shots: probe, shot detection, reference frames, contact sheets, audio silence detection, manual correction, exports, a local web API. **No AI is involved unless you configure a provider.** Phase 2 adds optional semantic analysis (shot analysis, asset catalog, locations, narrative scenes, transcription/dialogue) through OpenAI-compatible providers. Phase 2 backend: complete; Phase 2 web UI: separate task, built from `docs/API.md`. Original Phase 1 note follows: no AI is involved; every result is reproducible and cached. Zero npm dependencies.
+Video analysis and production breakdown studio. Decompose any video into shots, reference frames, contact sheets, narrative scenes, locations, characters and dialogue, and keep every result editable and reproducible.
+
+- **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
+- **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
+- **Phase 3+ (not yet built):** visual styles, production prompt generation, storyboards, image/video generation.
+
+The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
 
 Requirements: Node >= 22.13 (uses built-in `node:sqlite`), `ffmpeg` and `ffprobe` (>= 6, tested with 9.0.1) on `PATH` (override with `FFMPEG_PATH` / `FFPROBE_PATH`). Contact sheet labels use ffmpeg's `drawtext` + a system font; without them HTML sheets are generated instead (see `GET /api/capabilities`).
 
