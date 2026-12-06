@@ -63,7 +63,7 @@ class VsGenPage extends VsElement {
     const capBlocked = waiting.filter((j) => j.blocked === 'credit_cap' || j.blocked === 'spend_cap').length;
     const out = [];
     if (gen.statusErr) out.push(`<div class="err-box" role="alert"><b>Cannot read the generation status:</b> ${esc(gen.statusErr)}</div>`);
-    if (capBlocked || gen.capHit) out.push(`<div class="warn-box" role="alert"><b>The run stopped at the credit cap.</b> ${capBlocked || gen.capHit?.blocked_jobs?.length || 0} confirmed job(s) are waiting and nothing more is spent. Raise the cap under Health and settings, then <button class="btn btn-sm btn-primary" data-a="resume">Resume ${SPEND}</button></div>`);
+    if (capBlocked) out.push(`<div class="warn-box" role="alert"><b>The run stopped at the credit cap.</b> ${capBlocked} confirmed job(s) are waiting and nothing more is spent. Raise the cap under Health and settings, then <button class="btn btn-sm btn-primary" data-a="resume">Resume ${SPEND}</button></div>`);
     else if (waiting.length) out.push(`<div class="warn-box small"><b>${waiting.length} confirmed job(s) are waiting</b> ${esc([...new Set(waiting.map((j) => j.blocked).filter(Boolean))].join(', ') || 'for a free slot')}. <button class="btn btn-sm" data-a="resume">Resume ${SPEND}</button></div>`);
     if (unk.length) out.push(`<div class="warn-box small"><b>${unk.length} job(s) have an unknown outcome</b> (possibly charged). <button class="btn btn-sm btn-primary" data-a="reconcile">Reconcile ${FREE}</button></div>`);
     el.innerHTML = out.join('');

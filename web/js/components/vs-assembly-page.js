@@ -33,10 +33,12 @@ class VsAssemblyPage extends VsElement {
     this.sub('asm:event', (e) => this.onAsm(e));
     this.sub('route', () => this.syncRoute());
     this.sub('prod:takes', () => { if (!this.run) this.paintForm(); });
-    this.paintForm(); this.paintProg(); this.loadRuns().then(() => this.syncRoute(true));
+    this.paintForm(); this.paintProg();
+    const go = () => this.loadRuns().then(() => this.syncRoute(true));
+    if (state.slug) go(); else { let done = false; this.sub('project', () => { if (!done && state.slug) { done = true; go(); } }); }   // a deep-link reload mounts the page before the project is known
   }
   cleanup() { this.vl?.destroy(); }
-  async loadRuns() { try { this.runs = (await api.asmRuns(state.slug)).runs || []; } catch (e) { toast(e.message, 'error'); } this.paintRuns(); }
+  async loadRuns() { if (!state.slug) return; try { this.runs = (await api.asmRuns(state.slug)).runs || []; } catch (e) { toast(e.message, 'error'); } this.paintRuns(); }
   async syncRoute() {
     const id = state.route.entity;
     if (id && id !== this.run?.id) await this.openRun(id, true);
@@ -89,14 +91,14 @@ class VsAssemblyPage extends VsElement {
   paintProg() {
     const el = this.querySelector('.asm-prog'); if (!el) return;
     const r = this.stage(), job = state.job.job, running = state.job.running && (job?.kind === 'assemble' || r?.status === 'running');
-    if (!running && !this.starting) { el.innerHTML = this.err ? `<div class="err-box" role="alert"><b>Assembly failed:</b> ${esc(this.err)}</div>` : ''; this.paintFormBtns(); return; }
+    if (!running && !this.starting) { el.innerHTML = this.err ? `<div class="err-box" role="alert"><b>${/cancel/i.test(this.err) ? 'Assembly cancelled' : 'Assembly failed'}:</b> ${esc(this.err)}</div>` : ''; this.paintFormBtns(); return; }
     const pct = Math.round((r?.progress ?? 0) * 100);
     el.innerHTML = `<div class="panel" role="status"><div class="btns"><b>Assembling…</b> <span class="dim small">${esc(r?.message || 'starting')}</span><span class="grow"></span><button class="btn btn-sm btn-danger-o" data-a="cancel">Cancel assembly</button></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Assembly progress"><i style="width:${Math.max(3, pct)}%"></i></div><span class="small dim">${pct}%</span></div>`;
     this.paintFormBtns();
   }
   paintFormBtns() { const b = this.form?.querySelector('[data-a=run]'); if (b) b.disabled = !!(this.busy || state.job.running || this.starting); }
   onAsm(e) {
-    if (e.type === 'assembly.failed') { this.err = e.error; this.starting = false; toast(`Assembly failed: ${e.error}`, 'error', { timeout: 12000 }); this.paintProg(); }
+    if (e.type === 'assembly.failed') { this.err = e.error; this.starting = false; const cx = /cancel/i.test(e.error || ''); toast(cx ? 'Assembly cancelled; nothing was kept' : `Assembly failed: ${e.error}`, cx ? 'info' : 'error', { timeout: 12000 }); this.paintProg(); }
     if (e.type === 'assembly.finished') { this.err = null; this.starting = false; this.loadRuns().then(() => { goEntity('assembly', e.run_id); toast(e.ok ? 'Assembly finished' : 'Assembly finished with sync warnings', e.ok ? 'success' : 'warn'); }); }
   }
   async click(e) {

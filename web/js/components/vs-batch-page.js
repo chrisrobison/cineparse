@@ -11,7 +11,7 @@ import { VList } from '../util/vlist.js';
 import { moneyText, typePage } from '../util/fmt.js';
 import { ago } from '../util/time.js';
 
-const SPEND_STAGES = new Set(['adaptations_generate', 'prompts_polish', 'generate']);
+const SPEND_STAGES = new Set(['prompts_polish', 'generate']);
 const BST = { queued: 'chip', running: 'chip-run', done: 'chip-ok', finished_with_errors: 'chip-warn', paused: 'chip-warn', cancelled: 'chip-warn', failed: 'chip-fail', pending: 'chip', ok: 'chip-ok' };
 const stageList = () => (state.caps?.stages || []).map((s) => ({ name: s.name, spends: !!s.ai || SPEND_STAGES.has(s.name) }));
 const chip = (s) => `<span class="chip ${BST[s] || ''}">${esc(String(s).replace(/_/g, ' '))}</span>`;
@@ -38,6 +38,8 @@ class VsBatchPage extends VsElement {
     this.listen(this, 'click', (e) => this.click(e));
     this.listen(this, 'change', (e) => this.change(e));
     this.sub('route', () => this.syncRoute());
+    this.sub('sem:assets', () => { if (this.tab === 'series' && this.vl && this.links) this.vl.set(this.links); });
+    this.sub('project', () => { if (this.tab === 'series' && !this.links && state.slug) this.loadLinks(); });
     this.sub('series:imported', () => { this.links = null; if (this.tab === 'series') this.loadLinks(); });
     this.sse = new SseClient({ onStatus: () => {}, onEvent: (t, m) => this.onEvent(t, m) }); this.sse.connect(null);   // workspace-level events: batch.* carry project: null
     this.syncRoute(true);
@@ -113,7 +115,7 @@ class VsBatchPage extends VsElement {
     const exp = Date.parse(e.expires_at) - Date.now(), expired = !(exp > 0);
     const t = e.total || {};
     return `<section class="panel bt-estimate" aria-label="Aggregated estimate"><h2>Aggregated estimate ${e.spends ? SPEND : ''}</h2>
-      <div class="gm-sum"><div class="gm-stat gm-total"><span class="k">Credits (estimate)</span><b>${crn(t.credits)}</b><span class="u">credits</span></div><div class="gm-stat"><span class="k">AI calls</span><b>${t.ai_calls ?? 0}</b><span class="u">${t.ai_cost_usd == null ? 'cost unknown or subscription' : moneyText(t.ai_cost_usd)}</span></div><div class="gm-stat"><span class="k">Global credit cap</span><b class="small-b">${e.global_cap == null ? 'none' : CR(e.global_cap)}</b></div><div class="gm-stat"><span class="k">Valid</span><b class="mono ${expired ? 'bad' : ''}">${expired ? 'expired' : `${Math.floor(exp / 60000)} min`}</b></div></div>
+      <div class="gm-sum"><div class="gm-stat gm-total"><span class="k">Credits (estimate)</span><b>${crn(t.credits)}</b><span class="u">credits</span></div><div class="gm-stat"><span class="k">AI calls</span><b>${t.ai_calls ?? 0}</b><span class="u">${t.ai_cost_usd == null ? 'cost unknown or subscription' : moneyText(t.ai_cost_usd)}</span></div><div class="gm-stat"><span class="k">Global credit cap</span><b class="small-b">${e.global_cap?.global_cap == null ? 'none' : CR(e.global_cap.global_cap)}</b></div><div class="gm-stat"><span class="k">Valid</span><b class="mono ${expired ? 'bad' : ''}">${expired ? 'expired' : `${Math.floor(exp / 60000)} min`}</b></div></div>
       <div class="bt-estitems">${(e.items || []).map((i) => `<div class="small bt-ei"><b>${esc(i.name)}</b> ${i.note ? `<span class="dim">${esc(i.note)}</span>` : ''}${i.ai ? ` AI ${i.ai.calls} call(s) ${i.ai.cost_usd == null ? '' : moneyText(i.ai.cost_usd)} ${i.ai.within_caps === false ? '<span class="chip chip-fail">over cap</span>' : ''}${i.ai.unconfigured ? ' <span class="chip chip-warn">no provider</span>' : ''}` : ''}${i.generate ? (i.generate.error ? ` <span class="err-text">${esc(i.generate.error)}</span>` : ` generation: <b>${crn(i.generate.credits)} credits</b> for ${i.generate.jobs} job(s)${i.generate.errors ? ` <span class="chip chip-warn">${i.generate.errors} item(s) not generatable</span>` : ''}`) : ''}</div>`).join('')}</div>
       <div class="btns"><button class="btn" data-a="estimate" ${this.busy.est ? 'disabled' : ''}>Estimate again ${FREE}</button><button class="btn btn-primary btn-lg" data-a="confirmrun" ${expired || this.busy.run ? 'disabled' : ''}>${this.busy.run ? 'Starting…' : `Run batch${t.credits ? ` and spend about ${crn(t.credits)} credits` : ''}`}</button></div>
       <p class="small dim">One confirmation covers the whole batch. Every item's own gate still re-quotes prices and checks the caps before anything is sent.</p></section>`;
@@ -125,7 +127,7 @@ class VsBatchPage extends VsElement {
   }
 
   // ------------------------------------------------------------ series bible
-  async loadLinks() { try { this.links = (await api.seriesLinks(state.slug)).links || []; } catch (e) { this.links = []; toast(e.message, 'error'); } if (this.tab === 'series') this.paintSeries(); }
+  async loadLinks() { if (!state.slug) return; try { this.links = (await api.seriesLinks(state.slug)).links || []; } catch (e) { this.links = []; toast(e.message, 'error'); } if (this.tab === 'series') this.paintSeries(); }
   paintSeries() {
     const b = this.bible, d = this.dry, warns = b ? aliasWarnings(b) : [];
     this.body.innerHTML = `<div class="bt-cols"><div><section class="panel"><h2>Export</h2><p class="small dim">Writes this project's cast and sets (with stable ids) to a bible file you can import into the other episodes.</p>
@@ -181,14 +183,14 @@ class VsBatchPage extends VsElement {
         const form = this.querySelector('[data-form=new]'), path = form.querySelector('.nb-path').value.trim(); if (!path) return toast('Enter a path, folder or glob first', 'warn');
         const stages = [...form.querySelectorAll('[data-ns]:checked')].map((x) => x.dataset.ns), body = { stages, concurrency: Number(form.querySelector('.nb-conc').value) || undefined, name: form.querySelector('.nb-name').value.trim() || undefined };
         if (/[*?]/.test(path)) body.glob = path; else body.path = path;
-        const r = await run('import', () => api.batchImport(body)); if (r) { toast(`Batch created with ${r.batch.items.length} item(s). Nothing has run yet.`, 'success'); goEntity('batch', r.batch.id); } return;
+        const r = await run('import', () => api.batchImport(body)); if (r) { this.f.newName = ''; this.f.newPath = ''; toast(`Batch created with ${r.batch.items.length} item(s). Nothing has run yet.`, 'success'); goEntity('batch', r.batch.id); } return;
       }
       case 'estimate': { const r = await run('est', () => api.batchEstimate(id, { ...this.stagesBody(), ...(this.f.stages.includes('generate') ? { generate: { defaults: { prompt_kind: this.f.gen.prompt_kind, ...(this.f.gen.mc.includes(':') ? { model: this.f.gen.mc.split(':')[0], mode: this.f.gen.mc.split(':')[1] } : {}) } } } : {}) })); if (r) { this.est = r.estimate; this.paintDetail(); } return; }
       case 'run': { const r = await run('run', () => api.batchRun(id, this.stagesBody())); if (r) toast('Batch started', 'success'); return; }
       case 'confirmrun': {
         const e2 = this.est; if (!e2 || this.busy.run) return;
         const ok = await confirmDialog({ title: `Run the whole batch${e2.total?.credits ? ` and spend ${crn(e2.total.credits)} credits` : ''}?`, confirmLabel: e2.total?.credits ? `Spend ${crn(e2.total.credits)} credits` : 'Run batch', danger: true,
-          message: `${(e2.items || []).length} item(s), stages: ${e2.stages.join(', ')}. Generation: ${CR(e2.total?.credits || 0)} (estimate). AI calls: ${e2.total?.ai_calls ?? 0}${e2.total?.ai_cost_usd != null ? ` (${moneyText(e2.total.ai_cost_usd)})` : ' (cost unknown or subscription)'}. Global credit cap: ${e2.global_cap == null ? 'none' : CR(e2.global_cap)}. One confirmation covers every item; each item still re-checks its price and cap.` });
+          message: `${(e2.items || []).length} item(s), stages: ${e2.stages.join(', ')}. Generation: ${CR(e2.total?.credits || 0)} (estimate). AI calls: ${e2.total?.ai_calls ?? 0}${e2.total?.ai_cost_usd != null ? ` (${moneyText(e2.total.ai_cost_usd)})` : ' (cost unknown or subscription)'}. Global credit cap: ${e2.global_cap?.global_cap == null ? 'none' : CR(e2.global_cap.global_cap)}. One confirmation covers every item; each item still re-checks its price and cap.` });
         if (!ok) return;
         const r = await run('run', () => api.batchRun(id, { ...this.stagesBody(), confirm_estimate_id: e2.id })); if (r) { this.est = null; toast('Batch started', 'success'); } return;
       }

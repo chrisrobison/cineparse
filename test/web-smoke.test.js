@@ -181,3 +181,20 @@ test('phase 4 safety: single spend path needs an estimate id, credits are never 
   assert.match(modal, /genSubmit\([^)]*estimate_id|genSubmit\([^)]*\.id/, 'submit passes the estimate id');
   assert.match(modal, /confirmDialog/, 'a second explicit confirm precedes submit');
 });
+
+test('phase 4 browser-verification fixes stay in place', () => {
+  const rd = (f) => readFileSync(join(WEB, f), 'utf8');
+  assert.doesNotMatch(rd('js/components/vs-gen-page.js'), /capBlocked \|\| gen\.capHit/, 'the cap banner must follow waiting jobs, not a stale cap.hit event');
+  assert.match(rd('js/components/vs-assembly-page.js'), /Assembly cancelled/, 'a cancelled assembly is not reported as a failure');
+  assert.match(rd('js/components/vs-assembly-page.js'), /if \(state\.slug\) go\(\)/, 'a deep-link reload waits for the project before calling the API');
+  assert.match(rd('js/components/vs-batch-page.js'), /global_cap\?\.global_cap/, 'aggregated estimate shows the global cap value, not the cap status object');
+  assert.doesNotMatch(rd('js/components/vs-batch-page.js'), /SPEND_STAGES = new Set\(\['adaptations_generate'/, 'template adaptation is free');
+  assert.match(rd('js/components/vs-gen-modal.js'), /source_frame/, 'no chosen keyframe defaults the start frame to the source frame');
+  assert.match(rd('js/components/vs-gen-modal.js'), /async confirmSpend\(\)/);
+});
+
+test('docs name the real global limits route', () => {
+  const api = readFileSync(join(dirname(WEB), 'docs/API.md'), 'utf8');
+  assert.doesNotMatch(api, /PUT \/api\/providers\/limits/);
+  assert.match(api, /PUT \/api\/ai\/limits/);
+});
