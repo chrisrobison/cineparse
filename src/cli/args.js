@@ -1,6 +1,6 @@
 // Hand-rolled argument parser. Boolean flags are declared so they never swallow positionals.
 const REPEATABLE = new Set(['model', 'price', 'allowed-tool']);   // may be given several times; collected into an array
-const BOOLEAN = new Set(['copy', 'symlink', 'fast-hash', 'force', 'audio', 'proxy', 'previews', 'json', 'help', 'prev', 'next', 'hidden', 'no-color', 'persist', 'all', 'history', 'retry', 'dry-run', 'ai', 'allow-unpriced', 'update', 'llm', 'with-refs', 'unlock', 'no-assets', 'no-dialogue', 'prompts', 'verbose', 'primary', 'needs-review', 'live', 'refresh', 'no-start-frame']);
+const BOOLEAN = new Set(['copy', 'symlink', 'fast-hash', 'force', 'audio', 'proxy', 'previews', 'json', 'help', 'prev', 'next', 'hidden', 'no-color', 'persist', 'all', 'history', 'retry', 'dry-run', 'ai', 'allow-unpriced', 'update', 'llm', 'with-refs', 'unlock', 'no-assets', 'no-dialogue', 'prompts', 'verbose', 'primary', 'needs-review', 'live', 'refresh', 'no-start-frame', 'no-ai']);
 export function parseArgs(argv) {
   const out = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {

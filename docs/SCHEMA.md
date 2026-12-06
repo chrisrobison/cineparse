@@ -81,7 +81,8 @@ Bundles rewrite `path_kind='copied'`, `rel_path`, and null `abs_path`/`original_
 * `generation_estimates(id, kind, job_ids JSON, items JSON, credits_total, balance, cap JSON, status open|used|expired|stale|cancelled, created_at, expires_at, used_at)`.
 * `credit_ledger(id, ts, job_id, kind reserve|charge|note, credits, balance_before, balance_after, approximate, note)`. A global JSONL ledger (`credit-ledger.jsonl` beside the user providers file) records reservations across projects for the global cap.
 * `openart_refs(hash, project_id, reference JSON, uploaded_at)`: reference images already uploaded to OpenArt (content hash + OpenArt project). Never stores signed upload URLs.
-* `take_validations`, `assembly_runs`, `series_links`: created by migration 7 for the validation, assembly and series-bible steps (documented with them).
+* `take_validations(id, take_id, cache_key, status, score, summary JSON, checks JSON, versions JSON, override accept|reject|null, override_note, overridden_at, created_at; UNIQUE(take_id, cache_key))`: continuity validation results (see API.md "Continuity validation"). The latest row per take is the current one.
+* `assembly_runs`, `series_links`: created by migration 7 for the assembly and series-bible steps (documented with them).
 * `provider_calls` rows with provider `openart-shim` count the claude calls of the shim (subscription billing, no USD).
 * Caches (files, not tables): `cache/openart/catalog.json`, `cache/openart/forms/<model>__<mode>.json`, `cache/openart/profiles.json`, scratch dirs under `cache/openart/scratch` (deleted per call).
 

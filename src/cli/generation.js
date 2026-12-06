@@ -2,9 +2,10 @@
 // Same services as the REST routes (src/production/generation.js); the confirm gate is identical: submit needs the estimate id.
 import * as G from '../production/generation.js';
 import { clientFor } from '../production/generation.js';
+import * as V from '../production/validation.js';
 import { num } from './args.js';
 
-export const GENERATION_COMMANDS = new Set(['generate', 'openart']);
+export const GENERATION_COMMANDS = new Set(['generate', 'openart', 'validate']);
 const csv = (v) => (v == null ? undefined : String(v).split(',').map((s) => s.trim()).filter(Boolean));
 const need = (v, usage) => { if (v === undefined || v === '') throw new Error(`usage: ${usage}`); return v; };
 const table = (rows, cols) => {
@@ -51,6 +52,22 @@ export async function runGenerationCli(cmd, args, f, { getProject, makeUi, signa
     if (!specs.length) throw new Error('nothing selected: use --shot id | --shots a-b | --range a-b | --scene id | --asset id');
     return G.estimateJobs(p, specs, { signal });
   };
+  if (cmd === 'validate') {
+    const o = { force: f.force === true, ai: f['no-ai'] ? false : 'auto', signal };
+    const show = (v) => {
+      console.log(`${v.take_id ?? ''} ${v.status.toUpperCase()}${v.effective_status !== v.status ? ` (${v.effective_status})` : ''} score ${v.score ?? '-'}${v.cached ? ' (cached)' : ''}`);
+      table(v.checks.map((c) => ({ check: c.id, kind: c.kind, status: c.status, score: c.score ?? '', message: c.message.slice(0, 90) })), ['check', 'kind', 'status', 'score', 'message']);
+    };
+    switch (sub) {
+      case 'take': { const v = await V.validateTake(p, need(a, 'validate take <take_id> [--force --no-ai]'), o); if (f.json) json(v); else show(v); return 0; }
+      case 'shot': { const r = await V.validateShot(p, need(a, 'validate shot <shot_id>'), o); if (f.json) json(r); else { console.log(`shot ${r.shot_id}: ${r.summary.status} (${r.summary.takes} take(s))`); for (const v of r.takes) show(v); } return 0; }
+      case 'scene': { const r = await V.validateScene(p, need(a, 'validate scene <scene_id>'), o); if (f.json) json(r); else { console.log(`scene ${r.scene_id}: ${r.summary.status}`); table(r.shots.map((s) => ({ shot: s.shot_id, status: s.summary.status, takes: s.summary.takes })), ['shot', 'status', 'takes']); for (const c of r.cross.checks) console.log(`  [${c.status}] ${c.message}`); } return 0; }
+      case 'override': { json(V.overrideValidation(p, need(a, 'validate override <take_id> accept|reject|clear [--note t]'), { override: b === 'clear' ? null : b, note: f.note })); return 0; }
+      case 'estimate': { json(V.estimateValidation(p, args.slice(1))); return 0; }
+      case 'list': { const l = V.listValidations(p, { status: f.status }); if (f.json) json(l); else table(l.map((v) => ({ take: v.take_id, shot: v.shot_id, status: v.effective_status, score: v.score ?? '' })), ['take', 'shot', 'status', 'score']); return 0; }
+      default: throw new Error('usage: validate take <id>|shot <id>|scene <id>|override <take> accept|reject|clear|estimate <take...>|list [--status s]   [--force --no-ai --json]');
+    }
+  }
   if (cmd === 'openart') {
     const c = () => clientFor(p, { signal });
     switch (sub) {

@@ -225,6 +225,7 @@ data: {"id":42,"type":"stage.progress","project":"sample","ts":"2026-12-04T02:56
 | `locations.updated` | `{ ids:[location asset ids] }` |
 | `scenes.changed` | `{ op: "identify\|create\|move\|split\|merge\|update\|delete\|sequence", ids:[scene ids], ... }` - refetch scenes |
 | `job.estimated` / `job.confirmed` / `job.submitted` / `job.progress` / `job.succeeded` / `job.failed` / `job.cancelled` / `job.unknown` / `job.blocked` / `job.drift` | **generation events, see Phase 4.** Payload has `source: "generation"`. NOTE: `job.failed` and `job.cancelled` are ALSO emitted for the project job lifecycle (payload `<Job>`, no `source` field): tell them apart by `data.source === "generation"` |
+| `validation.updated` | `{ take_id, shot_id, status?, ai?, override? }` (Phase 4 continuity validation) |
 | `credits.updated` / `credits.warning` / `cap.hit` | generation credit events (Phase 4) |
 | `dialogue.changed` | `{ op: "transcribe\|add\|update\|delete\|speaker", ids:[dialogue ids], source_id }` |
 
@@ -773,5 +774,29 @@ openart status [--live] | balance | projects | folders [--project id] | models [
 ```
 Exit code 1 on gate errors with the same messages as the API.
 
+## Continuity validation (Phase 4)
+
+Checks a take (generated OR imported) against the original shot. Deterministic checks are free and always run; AI checks run only when an `image_analysis` provider is selected for the project (`ai.selection`) and `validate.ai` is not `off`. All endpoints are synchronous (deterministic: well under a second to a few seconds per take; with AI: one provider call per take) and under `/api/projects/:p`.
+
+| method path | body | response |
+|---|---|---|
+| POST `/validate/takes/:id` | `{ force?: bool, ai?: false }` | `{ validation: <Validation> }` (`cached: true` when the cache key matched) |
+| GET `/validate/takes/:id` | | `{ validation: <Validation>\|null }` latest stored |
+| POST `/validate/takes/:id/override` | `{ override: "accept"\|"reject"\|null, note? }` | `{ validation }`; the checks are never changed, only `override`/`effective_status` |
+| POST `/validate/shots/:id` | `{ force?, ai?, all?: bool }` | `{ shot_id, summary:<Summary>, takes:[<Validation>] }`; takes = chosen or generated/approved, not rejected (`all:true` = every take with media) |
+| GET `/validate/shots/:id` | | same shape from stored results, no processing |
+| POST `/validate/scenes/:id` | `{ force?, ai? }` | `{ scene_id, summary, shots:[{shot_id,summary}], cross:{checks:[<Check>], compared}, takes }` |
+| GET `/validate/scenes/:id` | | `{ scene_id, summary, shots }` stored only |
+| POST `/validate/estimate` | `{ takes:[ids] }` or `{ shot_id }` | `{ estimate:{ ai_available, provider?, model?, subscription?, takes, calls, images, tokens_in, tokens_out, cost_usd (null = unpriced/subscription), note } }` (caps are enforced by the provider gateway like other AI stages; a cap hit makes the AI checks `unknown` with `summary.ai:"cap_hit"`) |
+| GET `/validate` | `?status=pass\|warn\|fail\|unknown\|accepted\|rejected` | `{ validations:[<Validation>] }` latest per take |
+
+`<Check>`: `{ id, kind: "deterministic"|"ai"|"cross", status: "pass"|"warn"|"fail"|"unknown", score: 0..1|null, basis: "observed"|"inferred", message, evidence:[{t?: seconds in the take, frame?: 1-based sampled frame, note}], details }`.
+Deterministic ids: `duration` (vs the original shot, ratio limits `validate.min/max_duration_ratio`), `resolution`, `aspect` (vs the source display aspect, tolerance `validate.aspect_tolerance`), `frozen_frames` (ffmpeg freezedetect), `black_frames` (blackdetect), `internal_cut` (scene score), `flicker` (frame-to-frame luma jumps), `audio` (presence; warn when the original shot has speech and the take has none). Stills only get resolution/aspect. AI ids: `identity`, `wardrobe`, `location`, `framing`, `camera_movement` (the expectations come from the original shot's analysis, canon and wardrobe resolution; `unknown` when the frames cannot show it). The model answer is validated strictly (ids, status enum, score 0..1, evidence frame numbers in range, pass/fail need evidence, no missing/duplicate ids); malformed output is rejected: AI checks become `unknown` and `summary.ai = "invalid_output"` (deterministic results are kept). Cross checks (scene): `format_consistency`, `audio_consistency`, `color_jump` between consecutive chosen video takes.
+
+`<Validation>`: `{ id, take_id, shot_id, cache_key, status (worst known check), effective_status (status | "accepted" | "rejected" after override), score (mean of scored checks), summary:{status,score,counts:{pass,warn,fail,unknown},ai:"ok"|"not_configured"|"off"|"invalid_output"|"cap_hit"|"error",ai_error,expected:{duration,aspect,dialogue,cast:[{name,wardrobe}],location,camera_movement,framing}}, checks:[<Check>], versions:{validation,ai_model,ai_call}, override, override_note, overridden_at, created_at, cached? }`. `<Summary>`: `{ status, takes, counts, score }` (overrides applied: accept counts as pass, reject as fail).
+Cache key = hash(media sha256, expectations of the shot, deterministic thresholds, validation version, AI model + checks + frame count): a new media file, a changed wardrobe/location/analysis, a changed threshold or a different AI model re-validates; otherwise the stored row is returned. Rows are kept per (take, cache_key) in `take_validations`.
+SSE: `validation.updated` `{ take_id, shot_id, status?, ai?, override? }`. Config `validate`: `sample_frames 5, min/max_duration_ratio 0.5/2.5, aspect_tolerance 0.03, frozen{min_seconds,max_diff}, black{luma,min_seconds}, scene_cut{threshold}, flicker{luma_jump,warn_fraction,fail_fraction}, ai auto|off, ai_checks[], max_image_edge 768, expected_output_tokens`.
+CLI: `validate take <id> | shot <id> | scene <id> [--force --no-ai --json]`, `validate override <take> accept|reject|clear [--note t]`, `validate estimate <take...>`, `validate list [--status s]`.
+
 ## Not provided yet
-Continuity validation, automatic assembly with audio sync, batch runs and series bible are Phase 4 steps documented below as they land. Unknown endpoints return 404 `NOT_FOUND`.
+Automatic assembly with audio sync, batch runs and series bible are Phase 4 steps documented below as they land. Unknown endpoints return 404 `NOT_FOUND`.

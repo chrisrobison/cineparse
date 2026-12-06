@@ -71,6 +71,7 @@ GENERATION (Phase 4, OpenArt through the claude CLI; spends credits ONLY after: 
   generate estimate (--shot id | --shots a-b | --range a-b | --scene id | --asset id | --assets a,b) [--prompt-kind k --model m --mode md --profile openart:m:md --count n --seed n --aspect a --duration s --resolution r --start-frame keyframe|source_frame|previous_last_frame] [--json]
   generate image|video <same selection> [--confirm est_id]      estimate only, unless --confirm is given (then submit)
   generate submit <estimate_id>|resume|reconcile|status [job]|list [--status s --shot id]|cancel <job|est>|fetch <job>|resolve <job> --action adopt|abandon|resubmit|credits
+  validate take <id>|shot <id>|scene <id> [--force --no-ai --json] | override <take> accept|reject|clear [--note t] | estimate <take...> | list [--status s]   (continuity checks; AI part optional)
   openart status [--live]|balance|projects|folders [--project id]|models [--q text --refresh]|profiles [list|refresh [--all --models a,b]]
 EXPORT
   export --format ${[...FORMATS, ...SEMANTIC_FORMATS, ...PRODUCTION_FORMATS].join('|')} [--out path]

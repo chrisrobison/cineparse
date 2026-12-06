@@ -152,7 +152,7 @@ export const DEFAULT_CONFIG = {
   },
   validate: {
     sample_frames: 5, min_duration_ratio: 0.5, max_duration_ratio: 2.5, aspect_tolerance: 0.03,
-    frozen: { min_seconds: 0.8, max_diff: 0.0015 }, black: { luma: 16, min_seconds: 0.3 }, scene_cut: { threshold: 25 },
+    frozen: { min_seconds: 0.8, max_diff: 0.0015 }, black: { luma: 16, min_seconds: 0.3 }, scene_cut: { threshold: 35 }, flicker: { luma_jump: 12, warn_fraction: 0.1, fail_fraction: 0.25 },
     ai: 'auto',                             // 'auto' = use image_analysis when selected | 'off'
     ai_checks: ['identity', 'wardrobe', 'location', 'framing', 'camera_movement'], max_image_edge: 768,
     pass_score: 0.75, warn_score: 0.5, expected_output_tokens: 600,
