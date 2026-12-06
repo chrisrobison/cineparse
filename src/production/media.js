@@ -185,15 +185,29 @@ export function rejectTake(project, id, { note } = {}) {
   if (note) updateTake(project, id, { notes: note });
   return setTakeStatus(project, id, 'rejected');
 }
-export function updateTake(project, id, { rating, notes, continuity_notes } = {}) {
-  takeRow(project, id);
+export function updateTake(project, id, { rating, notes, continuity_notes, generator, model, seed, prompt_id, prompt_version } = {}) {
+  const t = takeRow(project, id);
   if (rating !== undefined && rating !== null && !(Number.isInteger(rating) && rating >= 1 && rating <= 5)) throw badRequest('rating must be an integer 1-5 (or null to clear)');
-  for (const [k, v] of [['notes', notes], ['continuity_notes', continuity_notes]]) if (v !== undefined && v !== null && typeof v !== 'string') throw badRequest(`${k} must be a string`);
+  for (const [k, v] of [['notes', notes], ['continuity_notes', continuity_notes], ['generator', generator], ['model', model]]) if (v !== undefined && v !== null && typeof v !== 'string') throw badRequest(`${k} must be a string`);
+  if (seed !== undefined && seed !== null && typeof seed !== 'string' && typeof seed !== 'number') throw badRequest('seed must be a string or number');
   const sets = [], a = [];
   if (rating !== undefined) { sets.push('rating=?'); a.push(rating); }
   if (notes !== undefined) { sets.push('notes=?'); a.push(notes); }
   if (continuity_notes !== undefined) { sets.push('continuity_notes=?'); a.push(continuity_notes); }
-  if (!sets.length) throw badRequest('nothing to update (rating, notes, continuity_notes)');
+  // generation metadata can be corrected after import
+  if (generator !== undefined) { sets.push('generator=?'); a.push(generator || null); }
+  if (model !== undefined) { sets.push('model=?'); a.push(model || null); }
+  if (seed !== undefined) { sets.push('seed=?'); a.push(seed === null || seed === '' ? null : String(seed)); }
+  if (prompt_id !== undefined) {
+    if (!prompt_id) { sets.push('prompt_id=?', 'prompt_version=?', 'prompt_text=?'); a.push(null, null, null); } else {
+      if (typeof prompt_id !== 'string') throw badRequest('prompt_id must be a string');
+      const row = prompt_version != null ? project.db.get('SELECT version, text FROM prompts WHERE id=? AND version=?', prompt_id, prompt_version) : project.db.get('SELECT version, text FROM prompts WHERE id=? AND active=1', prompt_id);
+      if (!row) throw badRequest(`prompt ${prompt_id}${prompt_version != null ? ` v${prompt_version}` : ''} not found`);
+      sets.push('prompt_id=?', 'prompt_version=?', 'prompt_text=?'); a.push(prompt_id, row.version, row.text);
+    }
+  } else if (prompt_version !== undefined) throw badRequest('prompt_version needs prompt_id');
+  void t;
+  if (!sets.length) throw badRequest('nothing to update (rating, notes, continuity_notes, generator, model, seed, prompt_id, prompt_version)');
   project.db.run(`UPDATE takes SET ${sets.join(',')}, updated_at=? WHERE id=?`, ...a, now(), id);
   writeSidecarForTake(project, id);
   changed(project, 'take.update', { take_id: id });
@@ -215,7 +229,9 @@ function writeSidecarForTake(project, id) {
     prompt_id: v.prompt_id, prompt_version: v.prompt_version, prompt_text: v.prompt_text, generator: v.generator, model: v.model, seed: v.seed, settings: v.settings, media_hash: v.media?.hash, updated_at: v.updated_at });
   try { writeFileSync(join(dirname(project.path(m.path)), `${id}.json`), JSON.stringify(data, null, 2)); } catch { /* sidecars are best effort */ }
 }
-export function listMedia(project, { kind, media_type, asset_id, shot_id, limit = 500, offset = 0 } = {}) {
+export function listMedia(project, { kind, media_type, asset_id, shot_id, asset, shot, limit = 500, offset = 0 } = {}) {
+  asset_id ||= asset; shot_id ||= shot; // the HTTP API documents ?asset= and ?shot=
+  limit = Number(limit) || 500; offset = Number(offset) || 0;
   const w = [], a = [];
   if (kind) { w.push('m.kind=?'); a.push(kind); }
   if (media_type) { w.push('m.media_type=?'); a.push(media_type); }

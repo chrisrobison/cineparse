@@ -95,10 +95,12 @@ class VsCanonPanel extends VsElement {
     const host = this.root.querySelector('.cn-refs'); if (!host) return;
     const a = this.d, refs = a.references || [];
     const shots = this.linkedShots(), frames = shots.slice(0, 40).map((id) => { const s = state.byId.get(id); const f = (s.frames || []).find((x) => x.role === 'middle') || s.frames?.[0]; return f ? { id: f.id, url: f.thumb_url, label: `frame of shot ${pad4(s.index)}` } : null; }).filter(Boolean).slice(0, 12);
+    const linked = new Set(shots), seen = new Set();
+    const takeCands = [...prod.takes].filter((t) => t.media && (t.media.poster_url || t.media.thumb_url)).sort((x, y) => (linked.has(y.shot_id) - linked.has(x.shot_id)) || (y.chosen - x.chosen)).filter((t) => (seen.has(t.media.id) ? false : (seen.add(t.media.id), true))).slice(0, 12);
     host.innerHTML = `<section class="det-sec"><h3>Reference images <span class="dim small">(${refs.length})</span></h3>
       ${refs.length ? `<div class="cn-refgrid">${refs.map((r) => `<figure class="cn-ref ${r.is_primary ? 'prim' : ''}"><button class="of-img" data-a="ref-lb" data-url="${esc(r.url)}" aria-label="Enlarge reference"><img src="${esc(r.url)}" alt="" loading="lazy"></button><figcaption class="small">${r.is_primary ? '<b class="tk-gold" title="Primary reference: used in prompts">&#9733; primary</b>' : `<button class="lnk" data-a="ref-primary" data-id="${r.id}">make primary</button>`} <span class="dim">${esc(r.source_type)}</span> <button class="lnk bad" data-a="ref-del" data-id="${r.id}">remove</button></figcaption></figure>`).join('')}</div>` : '<p class="dim small">No reference image yet. Pick a source frame below, or import an image you generated.</p>'}
       <details ${refs.length ? '' : 'open'}><summary class="small">Choose from source frames (${frames.length})</summary><div class="cn-cand">${frames.map((f) => `<button class="cand" data-a="ref-frame" data-id="${esc(f.id)}" title="Use this ${esc(f.label)} as a reference"><img src="${esc(f.url)}" alt="${esc(f.label)}" loading="lazy"></button>`).join('') || '<span class="dim small">This asset is not linked to shots with frames.</span>'}</div></details>
-      ${(a.images || []).length ? '' : ''}</section>`;
+      <details><summary class="small">Choose from generated takes (${takeCands.length})</summary><div class="cn-cand">${takeCands.map((t) => `<button class="cand" data-a="ref-take" data-id="${esc(t.media.id)}" title="Use take #${t.take_no} of ${esc(t.shot_id)} (${esc(t.media.original_name || '')}${t.media.media_type === 'video' ? ', its poster frame' : ''}) as a reference"><img src="${esc(t.media.poster_url || t.media.thumb_url)}" alt="Take ${t.take_no} of ${esc(t.shot_id)}" loading="lazy"></button>`).join('') || '<span class="dim small">No generated takes yet. Import one on a shot in Production.</span>'}</div></details></section>`;
   }
   paintMedia() {
     const host = this.root.querySelector('.cn-media'); if (!host) return;
@@ -117,6 +119,7 @@ class VsCanonPanel extends VsElement {
         case 'ref-primary': await api.primaryReference(slug, id, a.dataset.id); return done('Primary reference set (prompts of this asset use it)');
         case 'ref-del': if (!(await confirmDialog({ title: 'Remove this reference?', message: 'The reference record is removed.', confirmLabel: 'Remove', danger: true }))) return; await api.deleteReference(slug, id, a.dataset.id); return done('Reference removed');
         case 'ref-frame': await api.addReference(slug, id, { frame_id: a.dataset.id }); return done('Reference added');
+        case 'ref-take': await api.addReference(slug, id, { media_id: a.dataset.id }); return done('Reference added from a take (a video contributes its poster frame)');
         case 'ref-media': await api.addReference(slug, id, { media_id: a.dataset.id }); return done('Reference added');
         case 'canon-save': {
           const f = this.querySelector('.cn-canon').elements, fields = {};
@@ -128,7 +131,7 @@ class VsCanonPanel extends VsElement {
         case 'ad-dismiss': await api.adaptationOp(slug, id, 'dismiss-review'); await this.paintAdapt(); return;
         case 'ad-use': await api.adaptationOp(slug, id, 'activate', { version: Number(a.dataset.v) }); await this.paintAdapt(); return toast('Version activated', 'success');
         case 'ad-activate-pending': { const v = this.ad.adaptation.versions.find((x) => x.needs_review && !x.active); if (!v) return; await api.adaptationOp(slug, id, 'activate', { version: v.version }); await this.paintAdapt(); return; }
-        case 'ad-template': { const r = await api.adaptGenerate(slug, { assets: [id], force: true }); await this.paintAdapt(); return toast(r.kept_user?.length ? 'Your own/approved text was kept; nothing replaced it' : `Template adaptation written (${r.created ?? 0} created)`, 'success'); }
+        case 'ad-template': { const r = await api.adaptGenerate(slug, { assets: [id], force: true }); await this.paintAdapt(); return toast(r.kept_user?.length ? 'Your own/approved text was kept; nothing replaced it' : `Template adaptation written (${r.stored ?? 0} written)`, 'success'); }
         case 'ad-llm': return this.llm();
         case 'ov-del': await api.deleteWardrobeOverride(slug, a.dataset.id); return done('Override removed');
         case 'ov-add': return this.addOverride();

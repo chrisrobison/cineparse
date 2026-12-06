@@ -29,8 +29,17 @@ const soon = (() => { const t = {}; return (key, fn, ms = 200) => { clearTimeout
 
 // ---------------------------------------------------------------- helpers
 export const tkey = (type, id) => `${type}:${id}`;
-/** active prompts of a target as a Map(kind -> prompt) */
-export const promptsOf = (type, id) => prod.byTarget.get(tkey(type, id)) || new Map();
+/** active prompts of a target as a Map(kind -> prompt); `prod.byTarget` holds Map(target -> Map(kind -> prompt[])) */
+export const promptsOf = (type, id) => {
+  const all = prod.byTarget.get(tkey(type, id)); if (!all) return new Map();
+  const out = new Map();
+  for (const [kind, list] of all) { // several active prompts per kind can exist (one per generator profile): prefer the session/default profile
+    if (list.length === 1) { out.set(kind, list[0]); continue; }
+    const want = sessionProfile(classOfKind(kind));
+    out.set(kind, list.find((p) => p.profile_id === want) || list.find((p) => p.profile_id === prod.profileDefaults[classOfKind(kind)]) || list[list.length - 1]);
+  }
+  return out;
+};
 export const profileById = (id) => prod.profiles.find((p) => p.id === id) || null;
 export const styleById = (id) => prod.styles.find((s) => s.id === id) || null;
 /** project default profile id for a media class ('image' | 'video' | 't2v'), with a per-session override from prefs */
@@ -85,7 +94,7 @@ export async function loadPrompts() {
     const r = await api.prompts(state.slug); if (!ok()) return;
     prod.prompts = r.prompts;
     const m = new Map();
-    for (const p of r.prompts) { const k = tkey(p.target_type, p.target_id); if (!m.has(k)) m.set(k, new Map()); m.get(k).set(p.kind, p); }
+    for (const p of r.prompts) { const k = tkey(p.target_type, p.target_id); if (!m.has(k)) m.set(k, new Map()); const km = m.get(k); if (!km.has(p.kind)) km.set(p.kind, []); km.get(p.kind).push(p); }
     prod.byTarget = m; prod.promptsLoaded = true; bus.emit('prod:prompts');
   } catch (e) { quiet('prompts')(e); }
 }

@@ -40,6 +40,8 @@ export async function importMedia(target, source, { presetPrompt } = {}) {
     fields.unshift({ name: 'prompt', label: 'Prompt used', type: 'select', value: presetPrompt || '', options: [['', '(none / not recorded)'], ...shotPrompts.map((p) => [`${p.id}@${p.version}`, `${KIND_LABEL[p.kind] || p.kind}, ${p.id} v${p.version} (${p.author})`])], help: 'Links the take to the exact prompt version, so you can see which wording produced it.' });
     fields.push({ name: 'status', label: 'Initial status', type: 'select', value: 'generated', options: [['generated', 'generated'], ['pending', 'pending (no verdict yet)']].slice(0, 1) });
   } else {
+    const ap = [...promptsOf('asset', target.assetId).values()];
+    if (ap.length) fields.unshift({ name: 'prompt', label: 'Reference prompt used', type: 'select', value: presetPrompt || '', options: [['', '(none / not recorded)'], ...ap.map((p) => [`${p.id}@${p.version}`, `${KIND_LABEL[p.kind] || p.kind}, ${p.id} v${p.version} (${p.author})`])], help: 'Records which reference-image prompt produced this file.' });
     fields.push({ name: 'role', label: 'Reference role', type: 'select', value: 'reference', options: [['reference', 'reference'], ['turnaround', 'turnaround'], ['establishing', 'establishing']] });
     fields.push({ name: 'primary', label: 'Make it the primary reference', type: 'checkbox', value: false });
   }

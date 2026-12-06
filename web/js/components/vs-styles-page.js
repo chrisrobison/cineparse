@@ -125,6 +125,7 @@ class VsStylesPage extends VsElement {
   }
   async offerRegen(yes) {
     if (!yes) return;
+    try { await api.checkStale(state.slug, true); await loadPrompts(); } catch { /* fall back to what is loaded */ } // staleness is flagged asynchronously by the server; count it now, not 400 ms later
     const stale = prod.prompts.filter((p) => p.status === 'stale').length;
     if (!stale) return;
     const ok = await confirmDialog({ title: 'Regenerate stale prompts now?', message: `${stale} prompt${stale === 1 ? ' is' : 's are'} stale. Regenerating is free and deterministic. Prompts you edited or approved are kept, with the new text stored beside them for review.`, confirmLabel: 'Regenerate all prompts' });

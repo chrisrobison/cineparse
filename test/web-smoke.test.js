@@ -127,3 +127,13 @@ test('phase 3 never advertises generation as working (Phase 4 stays disabled)', 
   assert.match(src, /Phase 4/);
   assert.match(src, /disabled title="Phase 4/);
 });
+
+test('browser-verification fixes stay in place (job bar cancel, confirm above dialogs, active prompt per profile, take picker, remembered take)', () => {
+  const rd = (f) => readFileSync(join(WEB, f), 'utf8');
+  assert.match(rd('js/components/vs-job-bar.js'), /data-a="cancel"/, 'inline job bar offers Cancel');
+  assert.match(rd('css/base.css'), /vs-confirm \.modal-back\s*\{\s*z-index:\s*210/, 'confirm renders above a dialog that opened it');
+  assert.match(rd('js/prod.js'), /promptsOf[\s\S]{0,900}profile/i, 'promptsOf picks among per-profile active prompts');
+  assert.match(rd('js/components/vs-canon-panel.js'), /data-a="ref-take"/, 'reference from a generated take');
+  assert.match(rd('js/components/vs-takes-panel.js'), /rememberTake/, 'selected take is remembered per shot');
+  assert.doesNotMatch(rd('js/components/vs-prod-pipeline.js'), /runJob\(\(\) => api\.adaptGenerate/, 'template adaptation is synchronous, not a job');
+});

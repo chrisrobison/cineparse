@@ -1,7 +1,7 @@
 import { VsElement } from '../util/element.js';
 import { esc } from '../util/dom.js';
 import { api } from '../api.js';
-import { state, toast, bus } from '../store.js';
+import { state, toast, bus, prefs } from '../store.js';
 import { prod, shotStatus, loadTakes, promptsOf, KIND_LABEL, runJob } from '../prod.js';
 import { dialog, confirmDialog, formDialog, pickFile, openLightbox } from '../ui.js';
 import { chooseSource, importMedia } from '../util/import-media.js';
@@ -12,6 +12,8 @@ import { bytes, ago } from '../util/time.js';
 const ST = { pending: 'chip', generated: 'chip-run', approved: 'chip-ok', rejected: 'chip-fail' };
 /** selected take for the comparison player (shared through the bus) */
 export const sel = { takeId: null };
+/** remember the take shown in the comparison player per shot, so a reload restores it */
+export const rememberTake = (shotId, takeId) => { if (shotId && takeId) prefs.set('prodTakes', { ...(prefs.get('prodTakes') || {}), [shotId]: takeId }); };
 
 /** Takes of ONE shot: strip of generated media with status, chosen star, rating and notes; import by path, upload or drag-drop. */
 class VsTakesPanel extends VsElement {
@@ -45,7 +47,7 @@ class VsTakesPanel extends VsElement {
     const ts = this.takes;
     this.querySelector('.tk-n').textContent = ts.length ? `(${ts.length}${ts.some((t) => t.chosen) ? ', chosen: ' + ts.filter((t) => t.chosen).map((t) => `${t.kind} #${t.take_no}`).join(', ') : ''})` : '';
     // default selection for compare: chosen video, else first video, else first take
-    if (!ts.find((t) => t.id === sel.takeId)) { const d = ts.find((t) => t.chosen && t.kind === 'video') || ts.find((t) => t.kind === 'video' && t.media) || ts.find((t) => t.media) || null; sel.takeId = d?.id || null; bus.emit('prod:seltake'); }
+    if (!ts.find((t) => t.id === sel.takeId)) { const remembered = (prefs.get('prodTakes') || {})[this.shotId]; const d = ts.find((t) => t.id === remembered && t.media) || ts.find((t) => t.chosen && t.kind === 'video') || ts.find((t) => t.kind === 'video' && t.media) || ts.find((t) => t.media) || null; sel.takeId = d?.id || null; bus.emit('prod:seltake'); }
     if (!prod.takesLoaded) { this.body.innerHTML = '<div class="skeleton" style="height:90px"></div>'; return; }
     if (!ts.length) { this.body.innerHTML = `<div class="empty-card tk-empty"><h3>No takes yet</h3><p>Copy a prompt into your image or video generator, then import the result here as a take. Drag a file onto this panel, or use <b>Import media…</b>.</p><button class="btn btn-primary" data-a="import">Import a generated clip…</button></div>`; return; }
     this.body.innerHTML = `<div class="tk-grid">${ts.map((t) => this.card(t)).join('')}</div>`;
@@ -83,7 +85,7 @@ class VsTakesPanel extends VsElement {
     if (act === 'pending') return this.newPending();
     const t = card && this.takes.find((x) => x.id === card.dataset.id); if (!t) return;
     switch (act) {
-      case 'select': sel.takeId = t.id; bus.emit('prod:seltake'); if (t.media?.media_type === 'image') openLightbox([{ url: t.media.url, caption: `Take #${t.take_no}` }], 0); return;
+      case 'select': sel.takeId = t.id; rememberTake(this.shotId, t.id); bus.emit('prod:seltake'); if (t.media?.media_type === 'image') openLightbox([{ url: t.media.url, caption: `Take #${t.take_no}` }], 0); return;
       case 'choose': return this.op(() => api.takeOp(slug, t.id, 'choose'), `Take #${t.take_no} chosen`);
       case 'unchoose': return this.op(() => api.takeOp(slug, t.id, 'unchoose'), 'Choice removed');
       case 'reject': { const v = await formDialog({ title: `Reject take #${t.take_no}?`, fields: [{ name: 'note', label: 'Why (optional)', type: 'textarea', rows: 2 }], okLabel: 'Reject' }); if (!v) return; return this.op(() => api.takeOp(slug, t.id, 'reject', { note: v.note || undefined }), 'Rejected'); }
@@ -124,14 +126,17 @@ class VsTakesPanel extends VsElement {
     const m = t.media; const rows = [['Take', `#${t.take_no} (${t.kind})`], ['Status', t.status + (t.chosen ? ', chosen' : '')], ['Generator', t.generator], ['Model', t.model], ['Seed', t.seed], ['Prompt', t.prompt_id ? `${t.prompt_id} v${t.prompt_version ?? '?'}` : null],
       ['File', m?.original_name], ['Size', m ? bytes(m.size_bytes) : null], ['Resolution', m ? `${m.width}x${m.height}` : null], ['Duration', m?.duration ? `${m.duration.toFixed(3)} s` : null], ['Codec', m ? [m.vcodec, m.acodec].filter(Boolean).join(' / ') : null], ['Hash', m?.hash?.slice(0, 16)], ['Imported', m ? ago(m.created_at) : null]]
       .filter(([, v]) => v != null && v !== '');
-    const v = await dialog({ title: `Take #${t.take_no} details`, wide: true, okLabel: 'Save notes',
+    const v = await dialog({ title: `Take #${t.take_no} details`, wide: true, okLabel: 'Save changes',
       html: `<div class="tk-det">${rows.map(([k, x]) => `<div class="kv"><span class="k">${k}</span><span class="v">${esc(x)}</span></div>`).join('')}${t.settings ? `<div class="kv"><span class="k">Settings</span><span class="v mono small">${esc(JSON.stringify(t.settings))}</span></div>` : ''}</div>
         ${t.prompt_text ? `<details><summary>Prompt text used</summary><pre class="pp3-text">${esc(t.prompt_text)}</pre><button class="btn btn-sm" type="button" data-copyprompt>Copy it</button></details>` : ''}
         ${m ? `<div class="btns"><button class="btn btn-sm" type="button" data-copypath>Copy file path</button> <a class="btn btn-sm" href="${esc(m.url)}" download>Download</a></div>` : ''}`,
-      fields: [{ name: 'rating', label: 'Rating (1-5)', type: 'number', min: 1, max: 5, step: 1, value: t.rating ?? '' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, value: t.notes || '' }, { name: 'continuity_notes', label: 'Continuity notes', type: 'textarea', rows: 2, value: t.continuity_notes || '' }],
+      fields: [{ name: 'generator', label: 'Generator / tool', value: t.generator || '' }, { name: 'model', label: 'Model', value: t.model || '' }, { name: 'seed', label: 'Seed', value: t.seed ?? '' },
+        { name: 'prompt', label: 'Prompt used', type: 'select', value: t.prompt_id ? `${t.prompt_id}@${t.prompt_version}` : '', options: [['', '(none / not recorded)'], ...[...promptsOf('shot', t.shot_id).values()].map((p) => [`${p.id}@${p.version}`, `${KIND_LABEL[p.kind] || p.kind}, ${p.id} v${p.version} (${p.author})`]), ...(t.prompt_id && ![...promptsOf('shot', t.shot_id).values()].some((p) => p.id === t.prompt_id && p.version === t.prompt_version) ? [[`${t.prompt_id}@${t.prompt_version}`, `${t.prompt_id} v${t.prompt_version} (recorded at import)`]] : [])] },
+        { name: 'rating', label: 'Rating (1-5)', type: 'number', min: 1, max: 5, step: 1, value: t.rating ?? '' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, value: t.notes || '' }, { name: 'continuity_notes', label: 'Continuity notes', type: 'textarea', rows: 2, value: t.continuity_notes || '' }],
       mount: (form) => { form.addEventListener('click', (e) => { if (e.target.closest('[data-copyprompt]')) copyText(t.prompt_text, 'the prompt used'); if (e.target.closest('[data-copypath]')) copyText(absPath(m.path), 'file path'); }); } });
     if (!v) return;
-    const f = v.values; await this.op(() => api.putTake(state.slug, t.id, { rating: f.rating || null, notes: f.notes, continuity_notes: f.continuity_notes }), 'Saved');
+    const f = v.values, [pid, pver] = String(f.prompt || '').split('@'), same = (pid || null) === (t.prompt_id || null) && (!pid || Number(pver) === t.prompt_version);
+    await this.op(() => api.putTake(state.slug, t.id, { rating: f.rating || null, notes: f.notes, continuity_notes: f.continuity_notes, generator: f.generator, model: f.model, seed: f.seed === '' ? null : f.seed, ...(same ? {} : { prompt_id: pid || null, prompt_version: pver ? Number(pver) : undefined }) }), 'Saved');
   }
 }
 customElements.define('vs-takes-panel', VsTakesPanel);

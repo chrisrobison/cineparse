@@ -25,13 +25,13 @@ class VsProdPipeline extends VsElement {
     const ps = prod.prompts, n = (f) => ps.filter(f).length, busy = state.job.running;
     this.querySelector('.pp-sum').innerHTML = `Style <b>${esc(prod.styles.find((s) => s.id === prod.activeStyle)?.name || 'none')}</b> &middot; ${ps.length} prompts (${n((p) => p.status === 'approved')} approved, ${n((p) => p.status === 'stale')} stale) &middot; ${prod.takes.length} takes, ${new Set(prod.takes.filter((t) => t.chosen).map((t) => t.shot_id)).size} shots with a chosen take`;
     this.querySelector('.pp-btns').innerHTML = `<button class="btn btn-primary" data-a="prompts" ${busy || !state.shots.length ? 'disabled' : ''}>${ps.length ? 'Regenerate prompts' : 'Generate prompts'}</button><button class="btn" data-a="adapt" ${busy ? 'disabled' : ''}>Adapt assets</button><a class="btn" href="#/project/${encodeURIComponent(state.slug)}/storyboard">Storyboard</a><a class="btn" href="#/project/${encodeURIComponent(state.slug)}/continuity">Continuity</a>`;
-    this.querySelector('.pp-list').innerHTML = `<table class="tbl"><tbody>${STEPS.map(([k, label, tip]) => { const r = this.runs[k]; const st = r ? (r.output?.cached || r.status === 'cached' ? 'cached' : r.status === 'succeeded' ? 'ran' : r.status) : null; return `<tr title="${esc(tip)}"><td>${esc(label)}</td><td>${r ? `<span class="chip ${st === 'ran' ? 'chip-ok' : st === 'cached' ? '' : 'chip-fail'}">${esc(st)}</span>` : '<span class="dim small">not run</span>'}</td><td class="dim small">${r ? esc(ago(r.finished_at || r.started_at)) : ''}</td></tr>`; }).join('')}</tbody></table>`;
+    this.querySelector('.pp-list').innerHTML = `<table class="tbl"><tbody>${STEPS.map(([k, label, tip]) => { const r = this.runs[k]; const st = r ? (r.output?.cached || r.status === 'cached' ? 'cached' : r.status === 'succeeded' ? 'ran' : r.status) : null; return `<tr title="${esc(tip)}"><td>${esc(label)}</td><td>${r ? `<span class="chip ${st === 'ran' ? 'chip-ok' : st === 'cached' ? '' : 'chip-fail'}">${esc(st)}</span>` : '<span class="dim small">not run</span>'}</td><td class="dim small">${r ? esc(ago(r.finished_at || r.started_at)) : ''}</td><td class="dim small">${r?.message ? esc(String(r.message).slice(0, 110)) : ''}</td></tr>`; }).join('')}</tbody></table>`;
   }
   async click(e) {
     const a = e.target.closest('[data-a]'); if (!a) return;
     try {
       if (a.dataset.a === 'prompts') await generatePrompts({});
-      else { const { job } = await runJob(() => api.adaptGenerate(state.slug, {}), 'adaptations_generate'); toast(job.status === 'finished' ? 'Assets adapted' : `Adaptation: ${jobError(job) || job.status}`, job.status === 'finished' ? 'success' : 'error'); }
+      else { const r = await api.adaptGenerate(state.slug, {}); /* deterministic templates: answered synchronously, no job */ const kept = Array.isArray(r.kept_user) ? r.kept_user.length : r.kept_user || 0; toast(`Assets adapted (template, no AI): ${r.stored ?? 0} written, ${r.unchanged ?? 0} unchanged (cached)${kept ? `, ${kept} kept (your text)` : ''}`, 'success'); }
     } catch (er) { toast(er.message, 'error', { timeout: 9000 }); }
     this.load();
   }

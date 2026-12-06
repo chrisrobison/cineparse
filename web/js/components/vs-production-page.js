@@ -73,7 +73,7 @@ class VsProductionPage extends VsElement {
   }
   async loadStyleOverride() {
     const id = this.shot?.id; if (!id || !state.slug) return;
-    try { const r = await api.shotStyle(state.slug, id); if (id !== this.shot?.id) return; this.override = r; this.paintBar(); } catch { /* optional */ }
+    try { const r = await api.shotStyle(state.slug, id); if (id !== this.shot?.id) return; this.override = r; this.paintBar(); this.paintFilters(); } catch { /* optional */ }
   }
 
   // ------------------------------------------------------------ painting
@@ -90,8 +90,6 @@ class VsProductionPage extends VsElement {
         <span class="sdot ${dotCls(sh.id)}" aria-hidden="true"></span><b>${esc(STATUS_LABEL[dotState(sh.id)])}</b>
         <span class="dim small">${st.n ? `${st.approved}/${st.n} approved` : ''}${st.stale ? `, ${st.stale} stale` : ''}${st.review ? `, ${st.review} to review` : ''} &middot; ${st.takes ? `${st.takes} take${st.takes > 1 ? 's' : ''}${take ? ` (chosen: ${esc(take)})` : ', none chosen'}` : 'no takes'}</span></div>
       <span class="grow"></span>
-      <label class="inl small" title="Style used for this shot's prompts">Style
-        <select class="p-style" aria-label="Style for this shot"><option value="">${esc(styleById(prod.activeStyle)?.name || prod.activeStyle || 'project style')} (project)</option>${prod.styles.filter((s) => s.id !== prod.activeStyle).map((s) => `<option value="${esc(s.id)}" ${ov?.style_id === s.id || ov === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       ${ov ? `<span class="chip chip-warn" title="This shot overrides the project style">override: ${esc(eff?.name || '')}</span>` : ''}`;
   }
   paintFilters() {
@@ -101,12 +99,14 @@ class VsProductionPage extends VsElement {
       const cur = sessionProfile(cls), opts = prod.profiles.filter(pred);
       return `<label class="inl small">${label} <select class="p-prof" data-cls="${cls}" aria-label="${label} profile for this session">${opts.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.id === prod.profileDefaults[cls] ? ' (project default)' : ''}</option>`).join('')}</select></label>`;
     };
-    const n = this.list().length;
+    const n = this.list().length, ov = this.override?.override;
     el.innerHTML = `<label class="inl small">Scene <select class="f-scene" aria-label="Filter by scene"><option value="">All scenes</option>${scenes.map((s) => `<option value="${esc(s.id)}" ${s.id === this.f.scene ? 'selected' : ''}>${esc(s.name || s.id)} (${s.shot_count})</option>`).join('')}</select></label>
       <label class="inl small">Status <select class="f-status" aria-label="Filter by status">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === this.f.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="inl small"><input type="checkbox" class="f-stale" ${this.f.status === 'stale' ? 'checked' : ''}> stale only</label>
-      <span class="small dim">${n} of ${state.shots.length} shots</span><span class="grow"></span>
-      ${prof('image', 'Image', (p) => p.media === 'image')}${prof('video', 'Video', (p) => p.media === 'video')}${prof('t2v', 'Text-to-video', (p) => p.media === 'video')}
+      <span class="small dim">${n}/${state.shots.length}</span>
+      <label class="inl small" title="Style used for this shot's prompts">Style
+        <select class="p-style" aria-label="Style for this shot"><option value="">${esc(styleById(prod.activeStyle)?.name || prod.activeStyle || 'project style')} (project)</option>${prod.styles.filter((s) => s.id !== prod.activeStyle).map((s) => `<option value="${esc(s.id)}" ${ov?.style_id === s.id || ov === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label><span class="grow"></span>
+      ${prof('image', 'Image', (p) => p.media === 'image')}${prof('video', 'Video', (p) => p.media === 'video')}${prof('t2v', 'T2V', (p) => p.media === 'video')}
       <a class="small" href="#/project/${encodeURIComponent(state.slug)}/profiles" title="Edit generator profiles">profiles</a>
       <span class="small dim kbd-hint" title="Keyboard">&#8592;/&#8594; or K/J: shots &middot; Space: play original &middot; C: copy prompt</span>`;
   }

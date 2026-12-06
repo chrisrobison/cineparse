@@ -604,7 +604,7 @@ A **media** row is an imported file (copied into `generated/<media_id>/`, origin
 | `GET /media[?kind=&media_type=&shot=&asset=&limit=&offset=]`, `GET /media/:id`, `GET /media-manifest` | media: `{ id, kind, media_type, path, url, width, height, duration, fps, vcodec, acodec, has_audio, hash, thumb_url, poster_url, proxy_url, sidecar, ... }` |
 | `GET /shots/:shot/takes` | `{ shot_id, takes[], chosen:{keyframe,video} }` |
 | `POST /shots/:shot/takes` | `{ kind?, notes?, prompt_id?... }` creates a `pending` take (no media yet) |
-| `GET /takes[?shot=&kind=&status=&chosen=]`, `GET/PUT/DELETE /takes/:id` | `PUT { rating, notes, continuity_notes, ... }` (400 empty body / rating outside 1-5) |
+| `GET /takes[?shot=&kind=&status=&chosen=]`, `GET/PUT/DELETE /takes/:id` | `PUT { rating, notes, continuity_notes, generator, model, seed, prompt_id, prompt_version }` (any subset; generation metadata and the prompt link can be corrected after import; `prompt_id` snapshots that version's text, `prompt_id: null` unlinks; 400 empty body / rating outside 1-5 / unknown prompt) |
 | `POST /takes/:id/choose` / `unchoose` | one chosen per (shot, kind); choosing marks it `approved`; pending or rejected -> 409 |
 | `POST /takes/:id/reject` `{ note? }`, `POST /takes/:id/status` `{ status }` | allowed: pending -> generated/rejected; generated -> approved/rejected/pending; approved -> generated/rejected; rejected -> generated/pending (else 409) |
 | `POST /takes/:id/attach` `{ media_id }` | attaches media to a pending take (type must match the take kind) |

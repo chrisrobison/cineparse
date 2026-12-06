@@ -132,6 +132,8 @@ test('media import: copy, hash dedupe, ffprobe, thumb/poster/proxy, sidecar; bad
   const up = await api('POST', `${P()}/media/upload?filename=up.png&shot_id=shot_0003&kind=keyframe`, null, { raw: readFileSync(join(dir, 'still.png')) });
   assert.equal(up.status, 201, up.text); assert.equal(up.json.take.shot_id, 'shot_0003');
   assert.equal((await api('POST', `${P()}/media/upload?shot_id=shot_0003`, null, { raw: Buffer.from('x') })).status, 400);
+  const byShot = (await api('GET', `${P()}/media?shot=shot_0003`)).json; assert.equal(byShot.total, 1, '?shot= filters media'); assert.equal(byShot.media[0].id, up.json.media.id);
+  assert.equal((await api('GET', `${P()}/media?asset=character_nobody`)).json.total, 0, '?asset= filters media (documented query name)');
   t2 = still.json.take;
 });
 test('takes: status workflow, one chosen per (shot, kind), reject/unreject, ratings and notes validated, pending take attach', async () => {
@@ -150,6 +152,12 @@ test('takes: status workflow, one chosen per (shot, kind), reject/unreject, rati
   const n = await api('PUT', `${P()}/takes/${t1.id}`, { rating: 5, notes: 'great', continuity_notes: 'jacket matches' });
   assert.equal(n.json.take.rating, 5); assert.equal(n.json.take.continuity_notes, 'jacket matches');
   assert.equal((await api('PUT', `${P()}/takes/${t1.id}`, {})).status, 400);
+  const gm = await api('PUT', `${P()}/takes/${t1.id}`, { generator: 'tool-x', model: 'm-2', seed: 123 });
+  assert.equal(gm.status, 200, gm.text); assert.equal(gm.json.take.generator, 'tool-x'); assert.equal(gm.json.take.model, 'm-2'); assert.equal(gm.json.take.seed, '123', 'generation metadata is editable after import');
+  assert.equal((await api('PUT', `${P()}/takes/${t1.id}`, { prompt_id: 'prompt_does_not_exist' })).status, 400);
+  assert.equal((await api('PUT', `${P()}/takes/${t1.id}`, { prompt_version: 2 })).status, 400, 'a version needs a prompt id');
+  assert.equal((await api('PUT', `${P()}/takes/${t1.id}`, { generator: 5 })).status, 400);
+  const cl = await api('PUT', `${P()}/takes/${t1.id}`, { generator: '', seed: null }); assert.equal(cl.json.take.generator, null); assert.equal(cl.json.take.seed, null);
   const pend = await api('POST', `${P()}/shots/shot_0004/takes`, { kind: 'video' }); assert.equal(pend.status, 201); assert.equal(pend.json.take.status, 'pending');
   assert.equal((await api('POST', `${P()}/takes/${pend.json.take.id}/choose`)).status, 409, 'nothing to choose yet');
   const at = await api('POST', `${P()}/takes/${pend.json.take.id}/attach`, { media_id: m1.id }); assert.equal(at.json.take.status, 'generated');

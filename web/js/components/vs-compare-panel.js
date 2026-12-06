@@ -3,7 +3,7 @@ import { esc, icon } from '../util/dom.js';
 import { api } from '../api.js';
 import { state, bus, prefs, toast, source, selectedShot } from '../store.js';
 import { prod, runJob, jobError } from '../prod.js';
-import { sel } from './vs-takes-panel.js';
+import { sel, rememberTake } from './vs-takes-panel.js';
 import { formDialog } from '../ui.js';
 
 const BROWSER_VCODEC = new Set(['h264', 'vp8', 'vp9', 'av1']);
@@ -19,7 +19,7 @@ class VsComparePanel extends VsElement {
         <div class="seg seg-sm" role="group" aria-label="Compare mode"><button data-mode="side">Side by side</button><button data-mode="wipe">Wipe</button></div></div>
       <div class="cmp3-body"></div></section>`;
     this.body = this.querySelector('.cmp3-body');
-    this.listen(this.querySelector('.c-take'), 'change', (e) => { sel.takeId = e.target.value; bus.emit('prod:seltake'); });
+    this.listen(this.querySelector('.c-take'), 'change', (e) => { sel.takeId = e.target.value; rememberTake(this.shotId, sel.takeId); bus.emit('prod:seltake'); });
     this.listen(this, 'click', (e) => this.click(e));
     this.listen(this, 'input', (e) => { if (e.target.matches('.c-scrub')) this.seekRel((e.target.value / 1000) * this.origDur()); if (e.target.matches('.c-wipe')) this.setWipe(e.target.value); });
     this.listen(this, 'change', (e) => { if (e.target.matches('.c-sync')) { this.sync = e.target.value; prefs.set('cmpSync', this.sync); this.paintInfo(); } if (e.target.matches('.c-rate')) { this.rate = Number(e.target.value); this.applyRate(); } });
@@ -156,6 +156,7 @@ class VsComparePanel extends VsElement {
     if (!v) return;
     try {
       const { job, output } = await runJob(() => api.renderCompare(state.slug, { shot_id: this.shotId, take_ids: [t.id], height: v.height || undefined, audio: v.audio, fit: v.fit, label: v.label }), 'comparison_render');
+      if (job.status === 'cancelled' || /cancel/i.test(jobError(job) || '')) { toast('Render cancelled', 'warn'); return; }
       if (job.status !== 'finished' || !output?.url) { toast(`Render failed: ${jobError(job) || job.status}`, 'error', { timeout: 9000 }); return; }
       this.renders.set(this.shotId, output); toast('Comparison video ready', 'success');
       const host = this.body.querySelector('.cmp3-render'); if (host) host.innerHTML = this.renderHtml(); else this.build();

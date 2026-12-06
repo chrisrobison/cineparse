@@ -56,6 +56,7 @@ vs-toasts { position: fixed; right: 14px; bottom: 14px; z-index: 300; display: f
 .toast-msg { flex: 1; word-break: break-word; } .toast-x { background: none; border: 0; color: var(--muted); font-size: 16px; cursor: pointer; line-height: 1; } @keyframes tin { from { opacity: 0; transform: translateY(10px); } }
 
 /* modals */
+vs-confirm .modal-back { z-index: 210; } /* a confirmation opened from inside a dialog (e.g. Restore in History) must sit above it */
 .modal-back { position: fixed; inset: 0; background: rgba(8,10,14,.62); z-index: 200; display: flex; align-items: center; justify-content: center; }
 .modal { background: var(--panel); border: 1px solid #3a4352; border-radius: 8px; padding: 16px 18px; width: min(440px, 92vw); box-shadow: 0 16px 50px rgba(0,0,0,.6); max-height: 90vh; overflow: auto; }
 .modal-wide { width: min(780px, 94vw); } .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; } .modal-head h3 { font-size: 14px; margin: 0; }
