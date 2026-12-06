@@ -15,3 +15,5 @@ export const showShortcuts = () => bus.emit('shortcuts');
 export const dialog = (opts) => new Promise((resolve) => bus.emit('dialog', { ...opts, resolve }));
 /** Convenience: a form dialog resolving the values object (or null). */
 export const formDialog = async (opts) => (await dialog(opts))?.values ?? null;
+/** Opens the Generate flow (configure -> free estimate -> explicit confirm). opts: { title, kind: 'shot'|'asset', shotIds?, assetId?, promptKind?, model?, mode?, count?, batch? }. Never submits by itself. */
+export const openGenerate = (opts) => bus.emit('gen:open', opts);

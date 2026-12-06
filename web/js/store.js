@@ -56,7 +56,7 @@ export const thumbUrl = (shot) => (shot?.thumbnail_url ? `${shot.thumbnail_url}?
 export const frameUrl = (u, shot) => (u ? `${u}?v=${shot.revision}.${state.frameEpoch}` : null);
 
 // ---------------------------------------------------------------- routing (#/project/<slug>/<page>/<shot>)
-export const PAGES = ['overview', 'shots', 'sheets', 'scenes', 'characters', 'locations', 'props', 'vehicles', 'dialogue', 'production', 'prompts', 'generated', 'styles', 'continuity', 'storyboard', 'profiles', 'ai', 'export'];
+export const PAGES = ['overview', 'shots', 'sheets', 'scenes', 'characters', 'locations', 'props', 'vehicles', 'dialogue', 'production', 'prompts', 'generated', 'styles', 'continuity', 'storyboard', 'profiles', 'generation', 'assembly', 'batch', 'ai', 'export'];
 /** pages whose 4th hash segment is a shot id (the others use it for an entity / tab) */
 export const SHOT_PAGES = new Set(['shots', 'production']);
 
@@ -222,6 +222,8 @@ export const onServerEvent = (fn) => extHandlers.push(fn);
 function handleEvent(type, msg) {
   const d = msg.data || {};
   for (const h of extHandlers) { try { h(type, msg); } catch (e) { console.error('[sse handler]', e); } }
+  // generation events reuse job.failed / job.cancelled: they are NOT the app-level project job lifecycle
+  if (d.source === 'generation' && type.startsWith('job.')) return;
   switch (type) {
     case 'hello':
       if (d.reconnected || msg.reconnected) { refreshShots(); refreshStatus(); refreshProject(); toast('Reconnected to server', 'success'); }

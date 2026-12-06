@@ -25,7 +25,9 @@ class VsProductionPage extends VsElement {
         <div class="prod-col prod-left">
           <vs-original-ref></vs-original-ref>
           <div class="prod-cont"></div>
+          <vs-gen-jobs></vs-gen-jobs>
           <vs-takes-panel></vs-takes-panel>
+          <vs-val-panel></vs-val-panel>
           <vs-compare-panel></vs-compare-panel>
         </div>
         <div class="prod-col prod-right"><vs-prompt-panel target-type="shot"></vs-prompt-panel></div>
@@ -68,6 +70,7 @@ class VsProductionPage extends VsElement {
   syncChildren() {
     const id = this.shot?.id || null;
     this.querySelector('vs-prompt-panel')?.setTarget('shot', id);
+    this.querySelector('vs-gen-jobs')?.setShot(id);
     this.querySelector('vs-takes-panel')?.setShot(id);
     this.querySelector('vs-compare-panel')?.setShot(id);
   }
@@ -173,7 +176,7 @@ class VsProductionPage extends VsElement {
   }
   key(e) {
     if (state.route.page !== 'production' || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping()) return;
-    if (document.querySelector('vs-confirm:not([hidden]),vs-dialog:not([hidden]),vs-lightbox:not([hidden]),vs-file-browser:not([hidden]),vs-shortcuts:not([hidden])')) return;
+    if (document.querySelector('vs-confirm:not([hidden]),vs-dialog:not([hidden]),vs-lightbox:not([hidden]),vs-file-browser:not([hidden]),vs-shortcuts:not([hidden]),vs-gen-modal:not([hidden])')) return;
     const k = e.key;
     if (k === 'ArrowRight' || k === 'j' || k === 'J') { e.preventDefault(); this.step(1); }
     else if (k === 'ArrowLeft' || k === 'k' || k === 'K') { e.preventDefault(); this.step(-1); }

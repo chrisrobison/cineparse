@@ -7,16 +7,17 @@ import { bytes, ago } from '../util/time.js';
 class VsFileBrowser extends VsElement {
   init() {
     this.hidden = true; this.hiddenFiles = false; this.data = null; this.sel = '';
-    this.sub('filebrowser', ({ resolve, title, hint }) => this.open(resolve, { title, hint }));
+    this.sub('filebrowser', ({ resolve, title, hint, dirs }) => this.open(resolve, { title, hint, dirs }));
   }
-  async open(resolve, { title, hint } = {}) {
+  async open(resolve, { title, hint, dirs } = {}) {
+    this.dirs = !!dirs;
     this.resolve = resolve; this.hidden = false; this.prevFocus = document.activeElement; this.sel = ''; this.err = '';
     this.innerHTML = `<div class="modal-back"><div class="modal modal-wide fb" role="dialog" aria-modal="true" aria-labelledby="fb-t">
       <div class="modal-head"><h3 id="fb-t">${esc(title || 'Choose a video on the server')}</h3><button class="btn btn-icon fb-x" aria-label="Close">&times;</button></div>
       <div class="fb-path"><button class="btn btn-sm fb-up">Up</button><button class="btn btn-sm fb-roots">Roots</button><span class="fb-crumb mono"></span><label class="inl"><input type="checkbox" class="fb-hid"> hidden</label></div>
       <div class="fb-list" role="listbox" tabindex="0" aria-label="Files and folders"></div>
       ${hint ? `<p class="dim small fb-hint">${esc(hint)}</p>` : ''}<div class="fb-err" role="alert"></div>
-      <div class="fb-foot"><input class="fb-sel mono" type="text" aria-label="Selected file path" placeholder="/absolute/path/to/video.mp4"><button class="btn fb-cancel">Cancel</button><button class="btn btn-primary fb-ok" disabled>Choose</button></div></div></div>`;
+      <div class="fb-foot"><input class="fb-sel mono" type="text" aria-label="Selected file path" placeholder="/absolute/path/to/video.mp4">${dirs ? '<button class="btn fb-dir" title="Use the folder that is currently open">Use this folder</button>' : ''}<button class="btn fb-cancel">Cancel</button><button class="btn btn-primary fb-ok" disabled>Choose</button></div></div></div>`;
     const q = (s) => this.querySelector(s);
     q('.fb-x').onclick = q('.fb-cancel').onclick = () => this.done(null);
     q('.modal-back').onclick = (e) => { if (e.target.classList.contains('modal-back')) this.done(null); };
@@ -24,6 +25,7 @@ class VsFileBrowser extends VsElement {
     q('.fb-roots').onclick = () => this.go(null);
     q('.fb-hid').onchange = (e) => { this.hiddenFiles = e.target.checked; this.go(this.data?.path ?? null); };
     q('.fb-ok').onclick = () => this.done(q('.fb-sel').value.trim());
+    if (q('.fb-dir')) q('.fb-dir').onclick = () => this.data?.path && this.done(this.data.path);
     q('.fb-sel').oninput = (e) => { q('.fb-ok').disabled = !e.target.value.trim(); };
     q('.fb-sel').onkeydown = (e) => { if (e.key === 'Enter' && e.target.value.trim()) this.done(e.target.value.trim()); };
     q('.fb-list').onclick = (e) => this.pick(e, false);

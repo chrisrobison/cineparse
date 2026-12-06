@@ -45,6 +45,15 @@ import './components/vs-prompts-page.js';
 import './components/vs-media-page.js';
 import './components/vs-canon-panel.js';
 import './components/vs-prod-pipeline.js';
+import './gen.js';
+import './validation.js';
+import './gen-actions.js';
+import './components/vs-gen-modal.js';
+import './components/vs-gen-jobs.js';
+import './components/vs-gen-page.js';
+import './components/vs-validation.js';
+import './components/vs-assembly-page.js';
+import './components/vs-batch-page.js';
 import './components/vs-app.js';
 
 window.addEventListener('unhandledrejection', (e) => console.error('Unhandled rejection:', e.reason));

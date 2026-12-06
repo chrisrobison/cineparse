@@ -24,6 +24,7 @@ class VsComparePanel extends VsElement {
     this.listen(this, 'input', (e) => { if (e.target.matches('.c-scrub')) this.seekRel((e.target.value / 1000) * this.origDur()); if (e.target.matches('.c-wipe')) this.setWipe(e.target.value); });
     this.listen(this, 'change', (e) => { if (e.target.matches('.c-sync')) { this.sync = e.target.value; prefs.set('cmpSync', this.sync); this.paintInfo(); } if (e.target.matches('.c-rate')) { this.rate = Number(e.target.value); this.applyRate(); } });
     this.sub('prod:seltake', () => this.build());
+    this.sub('take:seek', ({ takeId, t }) => this.seekTake(takeId, t));
     this.sub('route', () => { const m = state.route.cmpMode; if (m && m !== this.mode) { this.mode = m; this.build(); } });
     this.sub('prod:takes', () => this.load());
     this.sub('selection', () => this.pause());
@@ -31,6 +32,18 @@ class VsComparePanel extends VsElement {
     this.build();
   }
   cleanup() { cancelAnimationFrame(this.raf); }
+  /** validation evidence: select the take (when needed) and seek its player to t seconds; the original follows proportionally */
+  seekTake(takeId, t) {
+    if (sel.takeId !== takeId) { sel.takeId = takeId; bus.emit('prod:seltake'); }
+    this.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const apply = () => {
+      const shot = this.shot; if (!this.vt || !this.vo || !shot) return;
+      this.pause(); const td = this.vt.duration || this.info?.td || 0, tt = Math.max(0, Math.min(t, Math.max(0, td - 0.04)));
+      this.vt.currentTime = tt; this.vo.currentTime = shot.start + Math.min(shot.duration, td ? tt * (shot.duration / td) : tt); this.paint();
+    };
+    let tries = 0; const go = () => { if (!this.vt) return tries++ < 90 && requestAnimationFrame(go); if (this.vt.readyState >= 1) apply(); else this.vt.addEventListener('loadedmetadata', apply, { once: true }); };
+    requestAnimationFrame(go);
+  }
   setShot(id) { if (id === this.shotId) return; this.shotId = id; this.cmp = null; this.pause(); this.load(); }
   get takes() { return (prod.takesByShot.get(this.shotId) || []).filter((t) => t.media); }
   get take() { return this.takes.find((t) => t.id === sel.takeId) || null; }

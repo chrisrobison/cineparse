@@ -16,6 +16,7 @@ const PROD_FORMATS = [
   ['prompts', 'Prompts batch', 'All active prompts: JSON, CSV, text files'], ['storyboard_html', 'Storyboard HTML', 'Contact-sheet pages as HTML'], ['storyboard_pdf', 'Storyboard PDF', 'Contact-sheet pages as PDF'],
   ['continuity_bible', 'Continuity bible', 'Canon of assets, wardrobe and references'], ['styles_json', 'Styles JSON', 'Presets and custom styles with versions'], ['media_manifest', 'Media manifest', 'Imported takes and media with checksums'],
 ];
+const ASM_FORMATS = [['otio', 'Assembly OTIO', 'Latest assembly as an OpenTimelineO cut'], ['edl', 'Assembly EDL', 'CMX3600 edit list of the latest assembly'], ['ffmpeg', 'Assembly ffconcat', 'ffconcat list (picture only, cuts only)'], ['chapters', 'Assembly chapters', 'ffmetadata chapter file, one per scene']];
 
 /** Export buttons + list of generated exports with download links. */
 class VsExportPanel extends VsElement {
@@ -35,6 +36,8 @@ class VsExportPanel extends VsElement {
   async run(f) {
     this.busy = f; this.paint();
     try {
+      if (f.startsWith('asm:')) { const r = await api.asmExport(state.slug, f.slice(4), 'latest'); this.querySelector('.exp-msg').innerHTML = `Exported the latest assembly as ${esc(f.slice(4))} to <span class="mono">${esc(r.rel)}</span> · <a href="${esc(r.url)}" download>download</a>`; toast(`${f.slice(4)} exported`, 'success'); this.busy = null; this.paint(); this.load(); return; }
+      if (f === 'series') { const r = await api.seriesExport(state.slug, {}); this.querySelector('.exp-msg').innerHTML = `Series bible (${r.bible.entries.length} entries) written to <span class="mono">${esc(r.rel)}</span> · <a href="${esc(r.url)}" download="series-bible.json">download</a>`; toast('Series bible exported', 'success'); this.busy = null; this.paint(); this.load(); return; }
       const r = await api.exportProject(state.slug, f);
       this.querySelector('.exp-msg').innerHTML = f === 'bundle' ? 'Bundle export started; it will appear below when the job finishes.' : `Exported ${esc(f)} to <span class="mono">${esc(r.rel)}</span>${r.url ? ` · <a href="${esc(r.url)}" download>download</a>` : ''}`;
       if (f !== 'bundle') toast(`${f} exported`, 'success');
@@ -44,7 +47,7 @@ class VsExportPanel extends VsElement {
   paint() {
     const disabled = !state.slug || (state.job.running && true);
     const btn = ([id, label, tip]) => `<button class="btn" data-f="${id}" title="${esc(tip)}" ${this.busy || disabled ? 'disabled' : ''}>${this.busy === id ? 'Exporting…' : label}</button>`;
-    this.querySelector('.exp-btns').innerHTML = `<div class="exp-group"><h4>Shots</h4>${FORMATS.map(btn).join('')}</div><div class="exp-group"><h4>Scenes, assets and dialogue</h4>${SEM_FORMATS.map(btn).join('')}</div><div class="exp-group"><h4>Production</h4>${PROD_FORMATS.map(btn).join('')}</div>`;
+    this.querySelector('.exp-btns').innerHTML = `<div class="exp-group"><h4>Shots</h4>${FORMATS.map(btn).join('')}</div><div class="exp-group"><h4>Scenes, assets and dialogue</h4>${SEM_FORMATS.map(btn).join('')}</div><div class="exp-group"><h4>Production</h4>${PROD_FORMATS.map(btn).join('')}</div><div class="exp-group"><h4>Assembly and series</h4>${ASM_FORMATS.map(([id, l, t]) => btn(['asm:' + id, l, t])).join('')}${btn(['series', 'Series bible', 'Cast and sets with stable ids, shareable between episodes'])}<span class="small dim">Assembly exports use the latest run; assemble first on the Assembly page.</span></div>`;
   }
   paintList() {
     this.paint();

@@ -8,6 +8,9 @@ import { chooseSource, importMedia } from '../util/import-media.js';
 import { copyText } from '../util/clip.js';
 import { absPath } from '../prod.js';
 import { bytes, ago } from '../util/time.js';
+import { openGenerate } from '../ui.js';
+import { SPEND, driftBadge, driftText, CR, crn, gen } from '../gen.js';
+import { val, valBadge } from '../validation.js';
 
 const ST = { pending: 'chip', generated: 'chip-run', approved: 'chip-ok', rejected: 'chip-fail' };
 /** selected take for the comparison player (shared through the bus) */
@@ -20,11 +23,12 @@ class VsTakesPanel extends VsElement {
   init() {
     this.shotId = null; this.dragDepth = 0;
     this.innerHTML = `<section class="tk" aria-label="Takes"><div class="tk-head"><h3>Takes <span class="tk-n dim"></span></h3><span class="grow"></span>
-      <button class="btn btn-sm btn-primary" data-a="import" title="Import a generated image or video (server file or browser upload)">Import media…</button>
+      <button class="btn btn-sm btn-primary" data-a="generate" title="Generate takes with OpenArt: choose a model, see the free estimate, then confirm. Spends real credits only after you confirm.">Generate… ${SPEND}</button>
+      <button class="btn btn-sm" data-a="import" title="Import a generated image or video (server file or browser upload)">Import media…</button>
       <button class="btn btn-sm" data-a="pending" title="Track a generation that is still running or not imported yet">New pending take</button></div>
       <div class="tk-body"></div><div class="tk-drop" hidden><div>Drop generated video or image files to import them as takes</div></div></section>`;
     this.body = this.querySelector('.tk-body');
-    ['prod:takes', 'prod:prompts'].forEach((t) => this.sub(t, () => this.paint()));
+    ['prod:takes', 'prod:prompts', 'val:list'].forEach((t) => this.sub(t, () => this.paint()));
     this.sub('prod:seltake', () => this.paintSel());
     this.sub('route', () => { if (state.route.takeId && state.route.shotId === this.shotId) this.paint(); });
     this.listen(this, 'click', (e) => this.click(e));
@@ -68,6 +72,8 @@ class VsTakesPanel extends VsElement {
         <div class="small">${promptTag}</div>
         ${ratio ? `<div class="small dim" title="Take duration versus the original shot">${dur.toFixed(2)} s vs ${od.toFixed(2)} s &middot; ${ratio.toFixed(2)}x</div>` : ''}
         ${t.generator || t.model || t.seed ? `<div class="small dim ellip" title="generator / model / seed">${esc([t.generator, t.model, t.seed && `seed ${t.seed}`].filter(Boolean).join(' · '))}</div>` : ''}
+        ${this.genMeta(t)}
+        ${val.byTake.get(t.id) ? `<div class="small">${valBadge(val.byTake.get(t.id).effective_status)}</div>` : ''}
         ${t.notes ? `<div class="small dim ellip" title="${esc(t.notes)}">${esc(t.notes)}</div>` : ''}</div>
       <div class="tk-act">
         ${t.chosen ? '<button class="btn btn-sm on" data-a="unchoose" title="Remove the chosen mark">&#9733; Chosen</button>' : `<button class="btn btn-sm" data-a="choose" ${t.status === 'pending' || t.status === 'rejected' ? 'disabled' : ''} title="${t.status === 'pending' ? 'Attach media first' : t.status === 'rejected' ? 'Rejected takes cannot be chosen' : 'Choose this take for the shot (approves it)'}">&#9734; Choose</button>`}
@@ -75,6 +81,11 @@ class VsTakesPanel extends VsElement {
         ${t.status === 'pending' ? '<button class="btn btn-sm" data-a="attach" title="Attach the generated file to this pending take">Attach…</button>' : ''}
         ${t.status !== 'rejected' ? '<button class="btn btn-sm" data-a="reject">Reject</button>' : '<button class="btn btn-sm" data-a="restore" title="Back to generated">Restore</button>'}
         <button class="btn btn-sm btn-danger-o" data-a="delete" aria-label="Delete take ${t.take_no}">&times;</button></div></article>`;
+  }
+  /** generation metadata of a take imported from OpenArt (settings.openart): model, estimate vs approximate actual credits, drift badge, creation id */
+  genMeta(t) {
+    const o = t.settings?.openart; if (!o) return '';
+    return `<div class="small tk-gen" title="Generated with OpenArt (job ${esc(o.job_id || '')})"><span class="chip chip-run">OpenArt</span> ${esc(o.model || '')} <span class="dim">${esc(o.mode || '')}</span> ${driftBadge(o.drift)}<br><span class="dim">est ${crn(o.credits_est)}${o.credits_actual != null ? ` · actual ${o.credits_approximate ? '~' : ''}${crn(o.credits_actual)}` : ''} credits</span></div>`;
   }
   paintSel() { this.querySelectorAll('.tk-card').forEach((c) => c.classList.toggle('sel', c.dataset.id === sel.takeId)); }
 
@@ -85,6 +96,7 @@ class VsTakesPanel extends VsElement {
     const a = e.target.closest('[data-a]'); if (!a) return;
     const act = a.dataset.a, slug = state.slug;
     if (act === 'import') { const s = await chooseSource(); if (s && this.shotId) await importMedia({ shotId: this.shotId }, s); return; }
+    if (act === 'generate') return this.shotId && openGenerate({ kind: 'shot', shotIds: [this.shotId] });
     if (act === 'pending') return this.newPending();
     const t = card && this.takes.find((x) => x.id === card.dataset.id); if (!t) return;
     switch (act) {
@@ -125,12 +137,18 @@ class VsTakesPanel extends VsElement {
     } catch (e) { toast(e.message, 'error', { timeout: 9000 }); }
     await loadTakes();
   }
+  openartDetails(o) {
+    const kv = (k, v) => (v == null || v === '' ? '' : `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`);
+    return `<h4>Generated with OpenArt</h4>${kv('Model / mode', `${esc(o.model)} ${esc(o.mode || '')}`)}${kv('Creation id', o.creation_id ? `<span class="mono">${esc(o.creation_id)}</span>` : '')}${kv('Job / estimate', `${esc(o.job_id || '')} ${esc(o.estimate_id || '')}`)}
+      ${kv('Credits (estimate)', o.credits_est != null ? CR(o.credits_est) : '')}${kv('Credits (actual, approximate when jobs overlapped)', o.credits_actual != null ? `${o.credits_approximate ? '~' : ''}${CR(o.credits_actual)}` : 'not known')}${kv('Parameters', o.params ? `<span class="mono small">${esc(JSON.stringify(o.params))}</span>` : '')}
+      ${o.drift ? `<div class="warn-box small"><b>Drift:</b> OpenArt recorded something different from what the app sent.<pre class="pp3-text">${esc(driftText(o.drift))}</pre></div>` : ''}`;
+  }
   async details(t) {
     const m = t.media; const rows = [['Take', `#${t.take_no} (${t.kind})`], ['Status', t.status + (t.chosen ? ', chosen' : '')], ['Generator', t.generator], ['Model', t.model], ['Seed', t.seed], ['Prompt', t.prompt_id ? `${t.prompt_id} v${t.prompt_version ?? '?'}` : null],
       ['File', m?.original_name], ['Size', m ? bytes(m.size_bytes) : null], ['Resolution', m ? `${m.width}x${m.height}` : null], ['Duration', m?.duration ? `${m.duration.toFixed(3)} s` : null], ['Codec', m ? [m.vcodec, m.acodec].filter(Boolean).join(' / ') : null], ['Hash', m?.hash?.slice(0, 16)], ['Imported', m ? ago(m.created_at) : null]]
       .filter(([, v]) => v != null && v !== '');
     const v = await dialog({ title: `Take #${t.take_no} details`, wide: true, okLabel: 'Save changes',
-      html: `<div class="tk-det">${rows.map(([k, x]) => `<div class="kv"><span class="k">${k}</span><span class="v">${esc(x)}</span></div>`).join('')}${t.settings ? `<div class="kv"><span class="k">Settings</span><span class="v mono small">${esc(JSON.stringify(t.settings))}</span></div>` : ''}</div>
+      html: `<div class="tk-det">${rows.map(([k, x]) => `<div class="kv"><span class="k">${k}</span><span class="v">${esc(x)}</span></div>`).join('')}${t.settings?.openart ? this.openartDetails(t.settings.openart) : ''}${t.settings ? `<details><summary class="small">Raw settings</summary><div class="mono small">${esc(JSON.stringify(t.settings))}</div></details>` : ''}</div>
         ${t.prompt_text ? `<details><summary>Prompt text used</summary><pre class="pp3-text">${esc(t.prompt_text)}</pre><button class="btn btn-sm" type="button" data-copyprompt>Copy it</button></details>` : ''}
         ${m ? `<div class="btns"><button class="btn btn-sm" type="button" data-copypath>Copy file path</button> <a class="btn btn-sm" href="${esc(m.url)}" download>Download</a></div>` : ''}`,
       fields: [{ name: 'generator', label: 'Generator / tool', value: t.generator || '' }, { name: 'model', label: 'Model', value: t.model || '' }, { name: 'seed', label: 'Seed', value: t.seed ?? '' },

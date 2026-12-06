@@ -5,7 +5,11 @@ const TYPES = ['hello', 'project.created', 'project.deleted', 'config.changed', 
   'stage.started', 'stage.progress', 'stage.finished', 'stage.cached', 'stage.failed', 'stage.cancelled',
   'shots.changed', 'shots.invalidated', 'frames.updated', 'sheets.updated', 'export.finished',
   'stage.skipped', 'stage.rate_limited', 'cost.updated', 'spend.cap_hit', 'analysis.updated', 'assets.changed', 'catalog.proposals', 'locations.updated', 'scenes.changed', 'dialogue.changed',
-  'style.changed', 'canon.changed', 'profiles.changed', 'prompts.updated', 'prompts.components', 'prompts.stale', 'media.changed'];
+  'style.changed', 'canon.changed', 'profiles.changed', 'prompts.updated', 'prompts.components', 'prompts.stale', 'media.changed',
+  // Phase 4: generation (payload.source === 'generation'), validation, assembly, series, batch
+  'job.estimated', 'job.confirmed', 'job.submitted', 'job.progress', 'job.succeeded', 'job.unknown', 'job.blocked', 'job.drift', 'credits.updated', 'credits.warning', 'cap.hit',
+  'validation.updated', 'assembly.started', 'assembly.finished', 'assembly.failed', 'series.imported',
+  'batch.created', 'batch.estimated', 'batch.started', 'batch.item.started', 'batch.item.progress', 'batch.item.finished', 'batch.item.failed', 'batch.item.cancelled', 'batch.finished', 'batch.failed'];
 
 export class SseClient {
   /** @param {{onEvent:(type:string,msg:object)=>void,onStatus:(s:'connecting'|'open'|'lost')=>void}} h */

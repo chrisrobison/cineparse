@@ -151,3 +151,33 @@ test('take routes: #/project/x/production/<shot>/<take>[/wipe] round-trips; take
   const src = readFileSync(join(WEB, 'js/main.js'), 'utf8');
   assert.match(src, /watchFieldNames\(\)/, 'form controls without id/name are named at runtime');
 });
+
+test('phase 4: pages, elements and stylesheet are wired', () => {
+  const rd = (f) => readFileSync(join(WEB, f), 'utf8');
+  assert.match(rd('index.html'), /css\/phase4\.css/);
+  const main = rd('js/main.js');
+  for (const f of ['vs-gen-modal', 'vs-gen-jobs', 'vs-gen-page', 'vs-validation', 'vs-assembly-page', 'vs-batch-page']) {
+    assert.match(main, new RegExp(f), `${f} imported`);
+    assert.ok(existsSync(join(WEB, `js/components/${f}.js`)), `${f} exists`);
+  }
+  const app = rd('js/components/vs-app.js');
+  for (const t of ['vs-gen-page', 'vs-assembly-page', 'vs-batch-page', 'vs-gen-modal']) assert.match(app, new RegExp(t));
+  assert.match(rd('js/store.js'), /source === 'generation'/, 'generation job.* events are not mistaken for app jobs');
+});
+
+test('phase 4 safety: single spend path needs an estimate id, credits are never dollars, no native dialogs', () => {
+  const rd = (f) => readFileSync(join(WEB, f), 'utf8');
+  assert.match(rd('js/api.js'), /genSubmit:\s*\(s,\s*confirm_estimate_id\)/);
+  const callers = [];
+  const walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (n.endsWith('.js')) callers.push(p); } };
+  walk(join(WEB, 'js'));
+  for (const p of callers) {
+    const src = readFileSync(p, 'utf8');
+    if (!p.endsWith(`${sep}api.js`) && /api\.genSubmit\(/.test(src)) assert.match(src, /api\.genSubmit\([^)]*(estimate_id|\.id|est\w*)/, `${relative(WEB, p)} submits without an estimate id`);
+    assert.doesNotMatch(src, /(^|[^.\w])(alert|confirm|prompt)\(/m, `${relative(WEB, p)} uses a native dialog`);
+  }
+  for (const f of ['js/gen.js', 'js/components/vs-gen-modal.js', 'js/components/vs-gen-page.js', 'js/components/vs-batch-page.js']) assert.doesNotMatch(rd(f), /\$\s*\$\{[^}]*credit|credits?\s*\(\$\)|\$\{[^}]*credits?[^}]*\}\s*USD/i, `${f} shows credits as dollars`);
+  const modal = rd('js/components/vs-gen-modal.js');
+  assert.match(modal, /genSubmit\([^)]*estimate_id|genSubmit\([^)]*\.id/, 'submit passes the estimate id');
+  assert.match(modal, /confirmDialog/, 'a second explicit confirm precedes submit');
+});

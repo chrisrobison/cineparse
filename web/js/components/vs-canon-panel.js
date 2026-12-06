@@ -4,7 +4,8 @@ import { api } from '../api.js';
 import { state, toast, selectShot } from '../store.js';
 import { sem, configured, sceneOfShot } from '../sem.js';
 import { prod, styleById, loadStyles, runJob, jobError, tryApi, kindsForAsset } from '../prod.js';
-import { dialog, formDialog, confirmDialog, openLightbox } from '../ui.js';
+import { dialog, formDialog, confirmDialog, openLightbox, openGenerate } from '../ui.js';
+import { SPEND } from '../gen.js';
 import { chooseSource, importMedia } from '../util/import-media.js';
 import { basis3 } from './vs-prompt-panel.js';
 import { ago, pad4 } from '../util/time.js';
@@ -42,7 +43,7 @@ class VsCanonPanel extends VsElement {
     el.innerHTML = `<div class="cn-style small dim">Production for style <b>${esc(style?.name || prod.activeStyle || 'none')}</b>. Source facts are never edited here; the adaptation is the creative target that prompts use.</div>
       ${this.sourceHtml(a)}<div class="cn-adapt"></div>${this.canonHtml(a)}${a.type === 'character' ? '<div class="cn-ward"></div>' : ''}<div class="cn-refs"></div>
       <section class="det-sec"><h3>Reference-image prompts</h3>${kindsForAsset(a.type).length ? '<vs-prompt-panel target-type="asset"></vs-prompt-panel>' : '<p class="dim small">This asset type has no reference-image prompt kinds (characters and locations do).</p>'}</section>
-      <section class="det-sec"><h3>Generated reference media</h3><div class="btns"><button class="btn btn-sm btn-primary" data-a="import">Import a generated image…</button></div><div class="cn-media"></div></section>
+      <section class="det-sec"><h3>Generated reference media</h3><div class="btns"><button class="btn btn-sm btn-primary" data-a="import">Import a generated image…</button>${kindsForAsset(a.type).length ? `<button class="btn btn-sm" data-a="generate" title="Generate a reference image with OpenArt: free estimate first, then an explicit confirmation. Spends real credits only after you confirm.">Generate reference image… ${SPEND}</button>` : ''}</div><div class="cn-media"></div></section>
       <section class="det-sec"><h3>Continuity bible</h3><p class="small dim">Characters, locations, props, vehicles, wardrobe and references in one export.</p><a class="btn btn-sm" href="#/project/${encodeURIComponent(state.slug)}/continuity">Continuity page</a> <button class="btn btn-sm" data-a="bible">Export continuity bible</button><div class="cn-bible small"></div></section>`;
     this.root.querySelector('vs-prompt-panel')?.setTarget('asset', this.id);
     this.paintAdapt(); this.paintRefs(); this.paintMedia(); this.paintWard();
@@ -114,6 +115,7 @@ class VsCanonPanel extends VsElement {
     try {
       switch (act) {
         case 'ref-lb': return openLightbox([{ url: a.dataset.url, caption: this.d.name }], 0);
+        case 'generate': return openGenerate({ kind: 'asset', assetId: id });
         case 'import': { const s = await chooseSource(); if (s) { await importMedia({ assetId: id }, s); await this.load(true); } return; }
         case 'bible': { const r = await api.exportProject(slug, 'continuity_bible'); const base = r.url?.replace(/[^/]*$/, ''); this.root.querySelector('.cn-bible').innerHTML = base ? `<a href="${esc(base)}index.html" target="_blank" rel="noopener">Open HTML</a> &middot; <a href="${esc(base)}bible.json" download>bible.json</a>` : esc(r.rel); return toast('Continuity bible exported', 'success'); }
         case 'ref-primary': await api.primaryReference(slug, id, a.dataset.id); return done('Primary reference set (prompts of this asset use it)');

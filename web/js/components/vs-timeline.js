@@ -3,6 +3,7 @@ import { esc, icon, clamp } from '../util/dom.js';
 import { state, bus, prefs, seek, selectShot, setRange, duration, fps, frameDur, shotIndexAt, thumbUrl, selectedShot, shotPos, goEntity } from '../store.js';
 import { sem, setFocusScene, analysisOf } from '../sem.js';
 import { dotState, STATUS_LABEL } from '../prod.js';
+import { shotJobState } from '../gen.js';
 import { hslFor } from '../util/fmt.js';
 import { splitAtPlayhead, insertBoundaryAt, mergeShot, removeBoundaryOf, moveBoundary, reExtract, setReview } from '../actions.js';
 import { openRedetect } from '../ui.js';
@@ -24,7 +25,9 @@ const SHOTS = TRACKS[0];
 const C = { bg: '#1d222a', lane: '#21262f', grid: '#303944', text: '#adb7c7', dim: '#8795aa', sel: '#5789c1', multi: '#4a76a8', head: '#f48b79', auto: '#3f5977', reviewed: '#5fbf8f', manual: '#e4b957' };
 const STEPS = [[0.05, 5], [0.1, 5], [0.2, 4], [0.5, 5], [1, 5], [2, 4], [5, 5], [10, 5], [15, 3], [30, 6], [60, 6], [120, 4], [300, 5], [600, 5], [900, 3], [1800, 6], [3600, 6], [7200, 4]];
 
-const GEN_COLOR = { none: '#414754', draft: '#c9a042', approved: '#4da36f', stale: '#c9703a', take: '#4a8fd8' };
+const GEN_COLOR = { none: '#414754', draft: '#c9a042', approved: '#4da36f', stale: '#c9703a', take: '#4a8fd8', job_queued: '#6a5f8f', job_running: '#d08a2e', job_failed: '#b03a3a', job_unknown: '#9a7a2a' };
+/** generation job states are drawn with a dashed outline so they never read as take/prompt states */
+const JOB_LABEL = { job_queued: 'Generation queued (confirmed, waiting)', job_running: 'Generation running (credits charged)', job_failed: 'Generation failed', job_unknown: 'Generation outcome unknown (may be charged)' };
 const imgCache = new Map();
 
 /** Multitrack canvas timeline: ruler, shot blocks (with thumbnails), placeholder tracks, playhead, range selection, boundary editing. */
@@ -78,7 +81,7 @@ class VsTimeline extends VsElement {
     this.sub('timeline:cmd', ({ cmd }) => this.cmd(cmd));
     this.sub('player', () => this.requestDraw());
     ['sem:scenes', 'sem:analysis', 'sem:links', 'sem:dialogue', 'sem:assets'].forEach((t) => this.sub(t, () => { this.buildData(); this.requestDraw(); }));
-    ['prod:prompts', 'prod:takes'].forEach((t) => this.sub(t, () => { this.buildData(); this.requestDraw(); }));
+    ['prod:prompts', 'prod:takes', 'gen:jobs'].forEach((t) => this.sub(t, () => { this.buildData(); this.requestDraw(); }));
     this.sub('sem:focus', () => { const sc = sem.sceneById.get(sem.focusScene); if (sc) this.ensureRangeVisible(sc.start, sc.end); this.requestDraw(); });
     this.sub('project', (e) => { if (['loaded', 'updated'].includes(e.kind)) { this.buildData(); this.requestDraw(); } });
     this.buildData();
@@ -105,7 +108,7 @@ class VsTimeline extends VsElement {
     const lines = sem.lines.filter((l) => !src || l.source_id === src).map((l) => ({ start: l.start, end: l.end, label: l.text.trim(), line: l, id: l.id }));
     let maxLine = 0; for (const l of lines) maxLine = Math.max(maxLine, l.end - l.start);
     const gen = []; let any = false;
-    for (const sh of state.shots) { const k = dotState(sh.id); if (k !== 'none') any = true; gen.push({ start: sh.start, end: sh.end, id: sh.id, shotId: sh.id, label: STATUS_LABEL[k], key: k, color: GEN_COLOR[k] }); }
+    for (const sh of state.shots) { const js = shotJobState(sh.id), k = js ? `job_${js.state}` : dotState(sh.id); if (k !== 'none') any = true; gen.push({ start: sh.start, end: sh.end, id: sh.id, shotId: sh.id, label: JOB_LABEL[k] || STATUS_LABEL[k], key: k, color: GEN_COLOR[k], job: !!js }); }
     this.data = { scenes, locations: locs, characters: chars, dialogue: lines, generated: any ? gen : [], maxLine };
   }
   /** index of the first item that may be visible at t (items sorted by start; lines may overlap, hence maxLine) */
@@ -150,6 +153,7 @@ class VsTimeline extends VsElement {
       }
       ctx.fillStyle = hot ? '#8f7fc9' : tr.id === 'dialogue' ? (it.line.edited ? '#6f7e43' : '#456d8e') : it.color || tr.color;
       if (w > 6) { ctx.beginPath(); ctx.roundRect(x0, tr.y + 1, bw, tr.h - 2, 2); ctx.fill(); } else ctx.fillRect(x0, tr.y + 1, bw, tr.h - 2);
+      if (it.job && w > 2) { ctx.save(); ctx.setLineDash([3, 2]); ctx.strokeStyle = '#ffe2a8'; ctx.lineWidth = 1.25; ctx.strokeRect(x0 + 0.6, tr.y + 1.6, Math.max(1, bw - 1.2), tr.h - 3.2); ctx.restore(); }
       if (hot && tr.id === 'scenes') { ctx.strokeStyle = '#d8ccff'; ctx.lineWidth = 1.5; ctx.strokeRect(x0 + 0.75, tr.y + 1.75, Math.max(1, bw - 1.5), tr.h - 3.5); }
       if (w > 30) {
         ctx.fillStyle = '#eef3fa'; const vx = Math.max(x0, LABEL_W);

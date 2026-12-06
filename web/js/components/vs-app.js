@@ -4,7 +4,7 @@ import { state, bus, prefs, applyRoute, navigate, seek, selectByOffset, selectSh
 import { splitAtPlayhead, insertBoundaryAt, mergeShot, removeBoundaryOf, setReview } from '../actions.js';
 import { showShortcuts, openRedetect } from '../ui.js';
 
-const PAGE_TAG = { overview: 'vs-overview', shots: 'vs-shots-page', sheets: 'vs-sheets', export: 'vs-export-page', ai: 'vs-ai-page', scenes: 'vs-scenes-page', dialogue: 'vs-dialogue-page', production: 'vs-production-page', prompts: 'vs-prompts-page', generated: 'vs-media-page', styles: 'vs-styles-page', continuity: 'vs-continuity-page', storyboard: 'vs-storyboard-page', profiles: 'vs-profiles-page' };
+const PAGE_TAG = { overview: 'vs-overview', shots: 'vs-shots-page', sheets: 'vs-sheets', export: 'vs-export-page', ai: 'vs-ai-page', scenes: 'vs-scenes-page', dialogue: 'vs-dialogue-page', production: 'vs-production-page', prompts: 'vs-prompts-page', generated: 'vs-media-page', styles: 'vs-styles-page', continuity: 'vs-continuity-page', storyboard: 'vs-storyboard-page', profiles: 'vs-profiles-page', generation: 'vs-gen-page', assembly: 'vs-assembly-page', batch: 'vs-batch-page' };
 const ASSET_PAGES = new Set(['characters', 'locations', 'props', 'vehicles']);
 const MEDIA_PAGES = new Set(['scenes', 'dialogue', 'production', ...ASSET_PAGES]);
 
@@ -22,7 +22,7 @@ class VsApp extends VsElement {
       <aside class="inspector" aria-label="Shot inspector"><vs-inspector></vs-inspector></aside>
       <div class="split split-h" data-split="tl" role="separator" aria-orientation="horizontal" aria-label="Resize timeline"></div>
       <section class="timeline" aria-label="Timeline"><vs-timeline></vs-timeline></section>
-      <vs-toasts></vs-toasts><vs-confirm></vs-confirm><vs-shortcuts></vs-shortcuts><vs-lightbox></vs-lightbox><vs-file-browser></vs-file-browser><vs-redetect></vs-redetect><vs-dialog></vs-dialog>`;
+      <vs-toasts></vs-toasts><vs-confirm></vs-confirm><vs-shortcuts></vs-shortcuts><vs-lightbox></vs-lightbox><vs-file-browser></vs-file-browser><vs-redetect></vs-redetect><vs-gen-modal></vs-gen-modal><vs-dialog></vs-dialog>`;
     this.page = this.querySelector('#page');
     this.sub('route', () => this.route());
     this.sub('project', (e) => { if (e.kind === 'loading' || e.kind === 'loaded') this.setBusy(); });
@@ -42,7 +42,7 @@ class VsApp extends VsElement {
     const el = document.createElement(tag);
     if (ASSET_PAGES.has(page)) el.setAttribute('page', page);
     this.page.replaceChildren(el);
-    document.title = page === 'home' ? 'Video Breakdown Studio' : `${page === 'ai' ? 'AI & Providers' : page === 'generated' ? 'Generated media' : page[0].toUpperCase() + page.slice(1)} · Video Breakdown Studio`;
+    document.title = page === 'home' ? 'Video Breakdown Studio' : `${page === 'ai' ? 'AI & Providers' : page === 'generated' ? 'Generated media' : page === 'generation' ? 'Generation console' : page[0].toUpperCase() + page.slice(1)} · Video Breakdown Studio`;
   }
 
   startSplit(e, el) {
@@ -61,7 +61,7 @@ class VsApp extends VsElement {
 
   key(e) {
     if (e.defaultPrevented || isTyping() || e.ctrlKey || e.metaKey) return;
-    if (document.querySelector('vs-confirm:not([hidden]),vs-dialog:not([hidden]),vs-lightbox:not([hidden]),vs-file-browser:not([hidden]),vs-redetect:not([hidden])')) return;
+    if (document.querySelector('vs-confirm:not([hidden]),vs-dialog:not([hidden]),vs-lightbox:not([hidden]),vs-file-browser:not([hidden]),vs-redetect:not([hidden]),vs-gen-modal:not([hidden])')) return;
     const k = e.key;
     // the Production page owns J/K, arrows, Space and C (shot navigation and playing the original)
     if (state.route.page === 'production' && ['j', 'J', 'k', 'K', 'ArrowLeft', 'ArrowRight', ' ', 'c', 'C', 'l', 'L'].includes(k)) return;

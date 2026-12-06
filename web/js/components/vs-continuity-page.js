@@ -1,7 +1,7 @@
 import { VsElement } from '../util/element.js';
 import { esc, debounce } from '../util/dom.js';
 import { api } from '../api.js';
-import { state, navigate, thumbUrl, toast, selectShot } from '../store.js';
+import { state, navigate, thumbUrl, toast, selectShot, goEntity } from '../store.js';
 import { sem, sceneOfShot } from '../sem.js';
 import { prod, loadContinuity } from '../prod.js';
 import { human } from '../util/fmt.js';
@@ -12,15 +12,23 @@ const SEV = ['warning', 'info'];
 class VsContinuityPage extends VsElement {
   init() {
     this.f = { sev: '', kind: '', basis: '', scene: '', q: '' };
-    this.innerHTML = `<div class="page-pad cont"><div class="pagehead"><h1>Continuity</h1><span class="dim small">What must match between neighbouring shots of a scene. Deterministic: the same analysis always gives the same report.</span><span class="grow"></span>
+    this.tab = state.route.entity === 'validation' ? 'validation' : 'report';
+    this.innerHTML = `<div class="page-pad cont"><div class="seg cont-tabs" role="tablist" aria-label="Continuity views"><button role="tab" data-ct="report">Shot-to-shot continuity</button><button role="tab" data-ct="validation">Take validation</button></div><div class="cont-val" hidden><div class="pagehead"><h1>Take validation</h1><span class="dim small">Do the generated takes match the original shots and each other? Observed measurements are labelled apart from model inferences; unknown is never a pass.</span></div><vs-val-report></vs-val-report></div><div class="cont-rep"><div class="pagehead"><h1>Continuity</h1><span class="dim small">What must match between neighbouring shots of a scene. Deterministic: the same analysis always gives the same report.</span><span class="grow"></span>
       <button class="btn" data-a="refresh">Refresh</button><button class="btn" data-a="bible">Export continuity bible</button></div>
-      <div class="cont-sum"></div><div class="cont-filters"></div><div class="cont-list"></div><div class="cont-bible"></div></div>`;
+      <div class="cont-sum"></div><div class="cont-filters"></div><div class="cont-list"></div><div class="cont-bible"></div></div></div>`;
     ['prod:continuity', 'sem:scenes'].forEach((t) => this.sub(t, () => this.paint()));
     this.listen(this, 'click', (e) => this.click(e));
     this.listen(this, 'change', (e) => { const k = e.target.dataset.f; if (k) { this.f[k] = e.target.value; this.paintList(); } });
     this.listen(this, 'input', debounce((e) => { if (e.target.matches('.cf-q')) { this.f.q = e.target.value.trim().toLowerCase(); this.paintList(); } }, 120));
+    this.listen(this, 'click', (e) => { const t = e.target.closest('[data-ct]'); if (t) goEntity('continuity', t.dataset.ct === 'validation' ? 'validation' : null); });
+    this.sub('route', () => { this.tab = state.route.entity === 'validation' ? 'validation' : 'report'; this.paintTab(); });
     if (!prod.continuityLoaded) loadContinuity();
+    this.paintTab();
     this.paint();
+  }
+  paintTab() {
+    this.querySelectorAll('[data-ct]').forEach((b) => { const on = b.dataset.ct === this.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    this.querySelector('.cont-val').hidden = this.tab !== 'validation'; this.querySelector('.cont-rep').hidden = this.tab === 'validation';
   }
   paint() {
     const r = prod.continuity, sum = this.querySelector('.cont-sum');
