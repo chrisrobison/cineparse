@@ -1,5 +1,5 @@
 import { VsElement } from '../util/element.js';
-import { esc, icon } from '../util/dom.js';
+import { esc, icon, setIcon } from '../util/dom.js';
 import { api } from '../api.js';
 import { state, bus, prefs, toast, source, selectedShot, setRouteTake, CMP_MODES } from '../store.js';
 import { prod, runJob, jobError } from '../prod.js';
@@ -145,7 +145,7 @@ class VsComparePanel extends VsElement {
     const rel = Math.max(0, Math.min(shot.duration, this.vo.currentTime - shot.start));
     this.body.querySelector('.c-scrub').value = Math.round((rel / shot.duration) * 1000); this.body.querySelector('.c-scrub').style.setProperty('--p', `${(rel / shot.duration) * 100}%`);
     this.body.querySelector('.c-time').textContent = `${rel.toFixed(2)} / ${shot.duration.toFixed(2)} s`;
-    const pl = !this.vo.paused; b.innerHTML = icon(pl ? 'pause' : 'play', 16); b.setAttribute('aria-label', pl ? 'Pause both' : 'Play both');
+    const pl = !this.vo.paused; setIcon(b, pl ? 'pause' : 'play', 16); b.setAttribute('aria-label', pl ? 'Pause both' : 'Play both');
   }
 
   // ---------------- rendered comparison video

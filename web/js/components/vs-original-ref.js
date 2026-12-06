@@ -1,5 +1,5 @@
 import { VsElement } from '../util/element.js';
-import { esc, icon } from '../util/dom.js';
+import { esc, icon, setIcon } from '../util/dom.js';
 import { state, bus, prefs, setTime, source, selectedShot, frameUrl, toast } from '../store.js';
 import { openLightbox } from '../ui.js';
 import { copyText } from '../util/clip.js';
@@ -81,9 +81,9 @@ class VsOriginalRef extends VsElement {
     const rel = Math.max(0, Math.min(sh.duration, this.v.currentTime - sh.start));
     this.querySelector('.o-time').textContent = `${rel.toFixed(2)} / ${sh.duration.toFixed(2)} s`;
     this.scrub.value = Math.round((rel / sh.duration) * 1000); this.scrub.style.setProperty('--p', `${(rel / sh.duration) * 100}%`);
-    const b = this.querySelector('.o-play'); const playing = !this.v.paused; b.innerHTML = icon(playing ? 'pause' : 'play', 16); b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    const b = this.querySelector('.o-play'); const playing = !this.v.paused; setIcon(b, playing ? 'pause' : 'play', 16); b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
     const lp = this.querySelector('.o-loop'); lp.classList.toggle('on', this.loop); lp.setAttribute('aria-pressed', this.loop);
-    const mu = this.querySelector('.o-mute'); mu.innerHTML = icon(this.v.muted ? 'muted' : 'mute'); mu.setAttribute('aria-pressed', this.v.muted);
+    const mu = this.querySelector('.o-mute'); setIcon(mu, this.v.muted ? 'muted' : 'mute'); mu.setAttribute('aria-pressed', this.v.muted);
   }
   paintFrames() {
     const sh = this.shot, el = this.querySelector('.orig-frames');

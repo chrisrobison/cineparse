@@ -44,4 +44,10 @@ const ICONS = {
   follow: '<path d="M8 2v12M8 2L5 5M8 2l3 3M2 14h12" stroke="currentColor" stroke-width="1.4" fill="none"/>',
 };
 export const icon = (name, size = 14) => `<svg class="ic" viewBox="0 0 16 16" width="${size}" height="${size}" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+/** Idempotent icon swap for a button. Rewriting innerHTML on every paint detaches the SVG a user pressed on, so the click retargets away from the button and is lost. */
+export function setIcon(el, name, size = 14) {
+  const key = `${name}:${size}`;
+  if (el.dataset.icon === key) return;
+  el.dataset.icon = key; el.innerHTML = icon(name, size);
+}
 

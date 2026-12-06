@@ -198,3 +198,14 @@ test('docs name the real global limits route', () => {
   assert.doesNotMatch(api, /PUT \/api\/providers\/limits/);
   assert.match(api, /PUT \/api\/ai\/limits/);
 });
+
+test('transport buttons are never rebuilt on every paint (regression: Pause click lost while playing)', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'web', 'js');
+  for (const f of ['vs-player.js', 'vs-original-ref.js', 'vs-compare-panel.js']) {
+    const src = readFileSync(join(root, 'components', f), 'utf8');
+    assert.doesNotMatch(src, /\.innerHTML\s*=\s*icon\(/, `${f} must use setIcon (idempotent), not innerHTML = icon()`);
+    assert.match(src, /setIcon\(/, `${f} uses setIcon`);
+  }
+  const dom = readFileSync(join(root, 'util', 'dom.js'), 'utf8');
+  assert.match(dom, /export function setIcon[\s\S]*dataset\.icon === key\) return/);
+});

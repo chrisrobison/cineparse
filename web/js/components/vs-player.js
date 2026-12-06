@@ -1,5 +1,5 @@
 import { VsElement } from '../util/element.js';
-import { esc, icon } from '../util/dom.js';
+import { esc, icon, setIcon } from '../util/dom.js';
 import { state, bus, prefs, seek, setTime, setPlaying, source, duration, frameDur, shotAt, selectShot, selectedShot, shotPos, thumbUrl } from '../store.js';
 import { tc, clock, pad4 } from '../util/time.js';
 import { runProxy } from '../actions.js';
@@ -137,7 +137,7 @@ class VsPlayer extends VsElement {
   }
   paintPlay() {
     const b = this.querySelector('.t-play'); const playing = !this.v.paused;
-    b.innerHTML = icon(playing ? 'pause' : 'play', 16); b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    setIcon(b, playing ? 'pause' : 'play', 16); b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   }
   paint() {
     const d = duration(), t = state.time, sh = shotAt(t);
@@ -147,7 +147,7 @@ class VsPlayer extends VsElement {
     this.scrub.setAttribute('aria-valuetext', `${clock(t)} of ${clock(d)}`);
     this.querySelector('.t-time').textContent = `${clock(t)} / ${clock(d)}`;
     const lp = this.querySelector('.t-loop'); lp.classList.toggle('on', this.loop); lp.setAttribute('aria-pressed', this.loop);
-    const mu = this.querySelector('.t-mute'); mu.innerHTML = icon(this.v.muted ? 'muted' : 'mute'); mu.setAttribute('aria-pressed', this.v.muted); mu.setAttribute('aria-label', this.v.muted ? 'Unmute' : 'Mute');
+    const mu = this.querySelector('.t-mute'); setIcon(mu, this.v.muted ? 'muted' : 'mute'); mu.setAttribute('aria-pressed', this.v.muted); mu.setAttribute('aria-label', this.v.muted ? 'Unmute' : 'Mute');
     this.paintPlay();
   }
   paintStrip() {
