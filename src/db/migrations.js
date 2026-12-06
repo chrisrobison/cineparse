@@ -303,6 +303,92 @@ CREATE INDEX idx_merges_status ON catalog_merges(status);
 CREATE INDEX idx_merges_target ON catalog_merges(target_id);
 `,
   },
+  {
+    version: 5,
+    name: 'phase3_production',
+    sql: `
+-- Visual styles: a style has versions (data = structured fields, rendered = the style paragraph). Built-ins are seeded from code and get a new version when the code changes.
+CREATE TABLE styles (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0, current_version INTEGER NOT NULL DEFAULT 1,
+  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE style_versions (
+  style_id TEXT NOT NULL REFERENCES styles(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+  data TEXT NOT NULL, rendered TEXT NOT NULL, data_hash TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL,
+  PRIMARY KEY (style_id, version)
+);
+CREATE TABLE shot_style_overrides (
+  shot_id TEXT PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE, style_id TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+
+-- Canonical look (fixed attributes, optionally locked) per catalog asset. fields = { key: { value, locked } }.
+CREATE TABLE asset_canon (
+  asset_id TEXT PRIMARY KEY REFERENCES catalog_assets(id) ON DELETE CASCADE,
+  fields TEXT NOT NULL DEFAULT '{}', version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL
+);
+-- Reinterpretation layer: creative target description per (asset, style); append-only versions, exactly one active per pair.
+CREATE TABLE asset_adaptations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id TEXT NOT NULL REFERENCES catalog_assets(id) ON DELETE CASCADE, style_id TEXT NOT NULL, version INTEGER NOT NULL,
+  text TEXT NOT NULL, author TEXT NOT NULL CHECK (author IN ('user','machine','template')),
+  active INTEGER NOT NULL DEFAULT 0, needs_review INTEGER NOT NULL DEFAULT 0, approved INTEGER NOT NULL DEFAULT 0,
+  source_hash TEXT, source_snapshot TEXT, style_version INTEGER, provider TEXT, model TEXT, usage TEXT, parent_version INTEGER, note TEXT, created_at TEXT NOT NULL,
+  UNIQUE (asset_id, style_id, version)
+);
+CREATE INDEX idx_adapt_active ON asset_adaptations(asset_id, style_id, active);
+-- Canonical references (chosen reference images); at most one primary per asset.
+CREATE TABLE canon_references (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id TEXT NOT NULL REFERENCES catalog_assets(id) ON DELETE CASCADE,
+  source_type TEXT NOT NULL CHECK (source_type IN ('shot_frame','upload','generated')), source_ref TEXT,
+  path TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'reference', is_primary INTEGER NOT NULL DEFAULT 0,
+  wardrobe_asset_id TEXT, note TEXT, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_canon_primary ON canon_references(asset_id) WHERE is_primary=1;
+CREATE TABLE wardrobe_overrides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, character_id TEXT NOT NULL, scope_type TEXT NOT NULL CHECK (scope_type IN ('shot','scene')), scope_id TEXT NOT NULL,
+  variant_id TEXT, text TEXT, created_at TEXT NOT NULL, UNIQUE (character_id, scope_type, scope_id)
+);
+
+-- Prompt components (kind independent): machine_text = latest deterministic output, text = effective (user edit wins), enabled = included in assembly.
+CREATE TABLE prompt_components (
+  target_type TEXT NOT NULL, target_id TEXT NOT NULL, component TEXT NOT NULL, ord INTEGER NOT NULL,
+  machine_text TEXT, text TEXT, sources TEXT, basis TEXT NOT NULL, flags TEXT, protected_text TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1, edited INTEGER NOT NULL DEFAULT 0, needs_review INTEGER NOT NULL DEFAULT 0, hash TEXT, updated_at TEXT NOT NULL,
+  PRIMARY KEY (target_type, target_id, component)
+);
+-- Versioned prompts: (id, version) append-only; one active version per id.
+CREATE TABLE prompts (
+  id TEXT NOT NULL, version INTEGER NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('shot','asset')), target_id TEXT NOT NULL,
+  kind TEXT NOT NULL, profile_id TEXT NOT NULL, style_id TEXT, style_version INTEGER,
+  components_hash TEXT NOT NULL, text TEXT NOT NULL, negative_text TEXT,
+  status TEXT NOT NULL CHECK (status IN ('draft','approved','stale')), author TEXT NOT NULL CHECK (author IN ('machine','user')),
+  parent_version INTEGER, active INTEGER NOT NULL DEFAULT 0, needs_review INTEGER NOT NULL DEFAULT 0,
+  meta TEXT, created_at TEXT NOT NULL,
+  PRIMARY KEY (id, version)
+);
+CREATE INDEX idx_prompts_target ON prompts(target_type, target_id, kind);
+CREATE INDEX idx_prompts_active ON prompts(active, target_type);
+
+-- Generated media (imported files; originals are copied, never modified) and the takes that attach them to shots.
+CREATE TABLE media (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('keyframe','video','character_ref','turnaround','location_ref','other')),
+  media_type TEXT NOT NULL CHECK (media_type IN ('image','video')),
+  path TEXT NOT NULL, original_name TEXT, original_path TEXT, size_bytes INTEGER, hash TEXT NOT NULL UNIQUE, mime TEXT,
+  width INTEGER, height INTEGER, duration REAL, fps REAL, vcodec TEXT, acodec TEXT, has_audio INTEGER, probe TEXT,
+  thumb_path TEXT, poster_path TEXT, proxy_path TEXT, sidecar TEXT, asset_id TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE takes (
+  id TEXT PRIMARY KEY, shot_id TEXT NOT NULL, media_id TEXT REFERENCES media(id) ON DELETE SET NULL,
+  take_no INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('keyframe','video')),
+  status TEXT NOT NULL CHECK (status IN ('pending','generated','approved','rejected')), chosen INTEGER NOT NULL DEFAULT 0,
+  rating INTEGER, notes TEXT, continuity_notes TEXT, prompt_id TEXT, prompt_version INTEGER,
+  generator TEXT, model TEXT, seed TEXT, settings TEXT, prompt_text TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_takes_shot ON takes(shot_id, kind, take_no);
+`,
+  },
 ];
 
 export function migrate(db) {

@@ -82,6 +82,8 @@ export async function startMock(opts = {}) {
     compare: opts.compare ?? null,              // fn(pairBlockText) -> verdict object (text comparison)
     verify: opts.verify ?? null,                // fn(pairBlockText) -> verdict object (image-aware verification)
     scene: opts.scene ?? null,
+    adapt: opts.adapt ?? null,                  // fn({id,name,type,source,locked}) -> adaptation text (production tests)
+    polish: opts.polish ?? null,                // fn({id,kind,limit,text,literals,names}) -> polished text
     noUsage: opts.noUsage ?? false,
     transcribe: { speakers: false, rejectGranularities: false, ...(opts.transcribe ?? {}) },
     inflight: 0, maxInflight: 0, calls: { chat: 0, embeddings: 0, transcribe: 0, models: 0 },
@@ -105,6 +107,8 @@ export async function startMock(opts = {}) {
     else if (/by LOOKING at reference frames/.test(sys)) kind = 'verify';
     else if (/SAME character, location/.test(sys)) kind = 'compare';
     else if (/consolidated description of ONE location/.test(sys) || /consolidated location descriptions/.test(sys)) kind = 'location';
+    else if (/adapt descriptions of recurring story elements/.test(sys)) kind = 'adapt';
+    else if (/rewrite prompts for image\/video generators/.test(sys)) kind = 'polish';
     else if (/narrative scenes/.test(sys)) kind = /BOUNDARY CANDIDATES|Do the shots after the boundary/.test(text) ? 'scene_boundary' : 'scene_summary';
     state.chatKinds[kind] = (state.chatKinds[kind] ?? 0) + 1;
     const n = state.chatKinds[kind];
@@ -128,6 +132,13 @@ export async function startMock(opts = {}) {
       };
       if (state.wrongEnums) { content.camera.framing = tag('super duper wide'); content.time_of_day = tag('teatime'); }
       content._images = images.length;
+    } else if (kind === 'adapt') {
+      // production tests: answers keyed by asset id; state.adapt({id,name,source,locked:[...]}) -> text (default: name + locked values verbatim)
+      const items = [...text.matchAll(/=== (\S+) (\S+): (.*?) ===\nSource description: (.*)\nLocked attributes \(copy verbatim\): (.*)/g)].map((m) => ({ type: m[1], id: m[2], name: m[3], source: m[4], locked: m[5] === '(none)' ? [] : m[5].split(' | ').map((x) => x.slice(x.indexOf(': ') + 2)) }));
+      content = { results: items.map((it) => ({ id: it.id, text: state.adapt ? state.adapt(it) : `${it.name} adapted for the camera.${it.locked.length ? ' ' + it.locked.join('; ') + '.' : ''}` })) };
+    } else if (kind === 'polish') {
+      const items = [...text.matchAll(/=== Prompt (\S+) \((\w+); at most (\d+) characters\) ===\nOriginal:\n([\s\S]*?)\nRequired literals \(verbatim\): (.*)\nRequired names: (.*)/g)].map((m) => ({ id: m[1], kind: m[2], limit: Number(m[3]), text: m[4], literals: m[5] === '(none)' ? [] : [...m[5].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => JSON.parse(`"${x[1]}"`)), names: m[6] === '(none)' ? [] : m[6].split(', ') }));
+      content = { results: items.map((it) => ({ id: it.id, text: state.polish ? state.polish(it) : `Polished: ${it.text}` })) };
     } else if (kind === 'repair') {
       content = { description: tag('repaired'), location: { label: tag('Repaired place') }, characters: [], camera: { framing: tag('medium'), angle: tag('eye_level'), movement: tag('unknown', 'unknown') }, lighting: { type: tag('unknown', 'unknown') }, time_of_day: tag('day') };
     } else if (kind === 'compare' || kind === 'verify') {

@@ -507,5 +507,140 @@ Dialogue is independent of shots (lines span cuts). A line's shots are computed 
 
 `GET/PUT /config` now also has: `ai { selection, limits{total_usd,monthly_usd,max_calls,max_tokens}, reserve{stage: share}, timing{image_base_seconds 20, seconds_per_image 6.5, text_seconds, learn, learn_min_calls 3, learn_window 40} }`, `analyze { max_frames, dedup, image: "full|thumb", detail, temperature, max_output_tokens, expected_output_tokens, tokens_per_image, repair, concurrency }`, `assets { llm: "auto|off", propose_threshold 0.6, llm_band 0.45, llm_max_pairs 120, llm_batch_size 20, image_verify "auto|off", image_verify_pairs 6, image_frames_per_asset 2, auto_merge true, auto_merge_confidence 0.9, auto_merge_visual 0.6, crowd "single|skip", extra_policy "keep|skip_single|skip", min_confidence 0.2, text_embedding_weight }`, `locations { llm, llm_batch_size 8, min_relations, min_elements }`, `scenes { threshold, lookback, weights{...}, visual_low, visual_high, silence_min, dialogue_gap, llm, llm_margin, llm_min_confidence, min_signals 2, signal_evidence 0.6, min_scene_shots 3, min_scene_seconds 6, location_max_unique_ratio 0.5, location_unreliable_scale 0.25, llm_window 8, llm_batch 8 }`, `analyze` additionally `{ continuity true, continuity_sequential true, continuity_epoch 1, continuity_max_characters 20, continuity_max_locations 16, continuity_max_props 10, continuity_ref_images 3, cast [] }`, `detect.refine { enabled true, min_shot_seconds 0.5, width 64, spike_ratio 4, min_distance 0.5, stable_frames 4, stable_ratio 0.5, timelapse_guard true, guard_max_score 40, guard_static_fraction 0.15, guard_window 2, guard_min_cluster 2 }`, `transcribe { chunk_seconds, overlap_seconds, language, prompt, temperature, granularities, max_upload_mib, concurrency }`. Changing a value that is part of a stage's cache key (everything except `concurrency`, `expected_output_tokens`, `ai.limits`) invalidates that stage's cache on the next run, never manual data. `PUT /config` with `ai.selection` merges; use `PUT /ai` to remove a selection.
 
+## Phase 3: production tools (styles, canon, prompts, storyboards, generated media)
+
+Everything here is additive (migration 5 `phase3_production`) and works with **no AI provider**. Prompt assembly is deterministic; the LLM is an optional polish / reinterpretation step. All routes are under `/api/projects/:p`. Errors use the usual `{ "error": { code, message, details? } }` envelope: 400 `BAD_REQUEST`, 404 `NOT_FOUND`, 409 `CONFLICT`/`BUSY`, 501 `NOT_IMPLEMENTED`. Jobs return **202** `{ "job": <Job> }` (409 `BUSY` when one is already running); poll `GET /pipeline/status` (`history[0]` is the finished job, `results[]` has `{stage, scope, status, run_id, error}`) or follow SSE.
+
+### Concepts
+
+* **Style**: versioned visual style (`medium, camera_look, color, lighting, texture, tone, additions, negative[]`; `GET /styles/:id` returns `fields_spec`). Six built-in presets (read-only: `photorealistic-live-action`, `cinematic-science-fiction`, `claymation`, `stop-motion`, `anime`, `black-and-white-film`); custom styles are created `from` a preset. One style is **project-active** (`config.production.style`); a shot may have an **override**. Editing creates a new version only when the fields really change. Prompts remember `style_id` + `style_version` and turn **stale** when either changes.
+* **Source vs adaptation**: the analysis/catalog description of an asset is the *source* (never edited by this layer). The *adaptation* is the creative target description per (asset, style); versioned (`author`: `template|machine|user`), one active per pair. Prompts use the adaptation only. Without a provider a deterministic template adaptation is used. A user-written or approved adaptation is never displaced: a newer machine version is stored beside it with `needs_review: true`.
+* **Canon**: per-asset fixed attributes `{ key: { value, locked } }` (`GET /production/assets/:id/canon` returns `fields_spec` per asset type: character `age_range, build, hair, skin_tone, signature_wardrobe, distinguishing_marks`; location `era_style, key_features, color_palette, signature_elements`; prop/vehicle/creature `appearance, size_scale, materials, distinguishing_marks`). A **locked** attribute needs a value and is inserted **verbatim** into every prompt of that asset; the polish/adaptation validators refuse output that drops it.
+* **Basis** of every prompt component: `observed` (read from the analysis), `inferred` (carried/derived, e.g. wardrobe carried from an earlier shot), `adapted` (from the reinterpretation layer or style), `unknown` (never asserted; the component is omitted and flagged, e.g. `camera_movement_unknown`).
+* **Wardrobe resolution** (first match wins; `GET /shots/:shot/wardrobe` lists `rules`): 1 override (shot, then scene), 2 wardrobe variant linked to the shot, 3 locked `signature_wardrobe` canon, 4 observed in the shot analysis, 5 carried from an earlier shot of the same scene (`production.continuity_lookback`, basis `inferred`), 6 unknown.
+* **Prompt kinds** (8, `GET /prompts/kinds`): `character_reference_image`, `character_turnaround_sheet` (target asset, image profile), `location_establishing_image` (asset), `shot_keyframe` (image profile), `image_to_video`, `camera_movement`, `character_performance` (video i2v profile), `text_to_video` (t2v profile). Kinds with nothing to say (e.g. `camera_movement` when the movement is unknown, `character_performance` with no characters) are skipped and reported as `skipped`.
+* **Components** (fixed order): `style, location, characters, wardrobe, composition, action, camera_movement, lighting, continuity`. Stored per target in `prompt_components`; user text (`edited`) and `enabled` toggles survive regeneration.
+* **Prompt versions**: `(id, version)` append-only, one `active`. `status`: `draft | approved | stale`. A **user-edited or approved active version is sticky**: regeneration with changed inputs stores a new `machine` version with `needs_review: true` beside it and marks the active one `stale`; `restore` copies an old version forward as a new `user` version; `dismiss-review` accepts the current state.
+* **Generator profiles** (`GET /profiles`): `{ id, name, media: image|video, max_prompt_chars, supports_negative_prompt, reference_image_slots{max, roles[]}, durations{min,max,allowed[]|null}, aspect_ratios[], supports_image_to_video, supports_first_last_frame, supports_audio, prompt_style{join}, component_priority[] }`. Built-ins are generic only: `generic-image` (1500 chars), `generic-video-i2v` (1000), `generic-video-t2v` (800). **No vendor profile (e.g. OpenArt) ships**: real limits could not be verified, so none are invented; add your own with `POST /profiles`. Fitting: components are dropped lowest priority first (default order, highest kept first: composition, characters, action, style, wardrobe, location, camera_movement, negative, lighting, continuity); the last component that still partly fits is cut to whole sentences (>= 120 chars). Locked text is never cut; if it alone exceeds the limit the prompt is returned `over_limit` and flagged. Every drop is recorded in `meta.fit.dropped` / `meta.fit.truncated`.
+* **Aspect / duration derivation** (video prompts, `meta.production`): `aspect {source, chosen, exact, note}` nearest profile ratio to the source display aspect; `duration {action: ok|trim|split|none, source_duration, requested_duration, pieces[{start,end,duration,requested_duration}], notes[], hold?}`; long shots are split at even or dialogue-aligned points, short ones "generate N s and trim".
+
+### Styles
+
+| route | body / result |
+|---|---|
+| `GET /styles[?archived=true]` | `{ active, styles:[{id,name,builtin,current_version,archived,rendered,...}] }` |
+| `POST /styles` -> 201 | `{ name, from?, fields? , note? }` -> `{ style }` (400 without `medium` unless `from`; 409 duplicate name) |
+| `GET /styles/:id[?version=n]` | `{ style, fields_spec }` |
+| `PUT /styles/:id` | `{ fields: {...}, note? }` -> `{ style }` (409 for built-ins) |
+| `GET /styles/:id/history` | `{ history:[{version,data,rendered,note,created_at}] }` |
+| `POST /styles/:id/archive` | `{ archived?: true }` (built-in / active style refused) |
+| `PUT /styles/active` | `{ style_id }` -> `{ style }`; prompts become stale |
+| `GET /styles/export` | `{ schema:'video-studio.styles', ... }` (also export format `styles_json`) |
+| `GET/PUT /shots/:shot/style` | `PUT { style_id | null }` -> `{ shot_id, style_id, effective }`; GET `{ shot_id, override, effective }` |
+
+### Canon, adaptations, references, wardrobe
+
+| route | notes |
+|---|---|
+| `GET /production/assets[?type=character,location][&style=id]` | list of assets with adaptation / canon / reference summary |
+| `GET /production/assets/:id[?style=id]` | full canonical record (source, canon, adaptation, references, flags) |
+| `GET/PUT /production/assets/:id/canon` | `PUT { fields: { hair: { value, locked } } }`; 400 locking without a value |
+| `POST /production/assets/:id/canon/lock` | `{ keys:[...], locked?: true }` |
+| `GET /production/assets/:id/adaptations[?style=id]` | `{ adaptation: { asset_id, name, style_id, style_version, source{text,...}, adaptation{effective_text, effective_by, stored, active, versions[], pending_review}, flags{source_changed, style_changed, no_adaptation}, canon } }` |
+| `PUT /production/assets/:id/adaptations` | `{ text, style_id? }` stores a `user` version |
+| `POST .../adaptations/activate` `{version}`, `/approve`, `/dismiss-review` | |
+| `POST /adaptations/generate` | `{ style_id?, assets?:[ids], types?:[...], force?, llm?, dry_run?, allow_unpriced? }`. Default: deterministic template, synchronous `{ style_id, created, kept_user, ... }`. `llm:true` -> job `adaptations_generate` (batched, template floor first, locked attributes validated, rejected items listed). `dry_run:true` -> `{ estimate, stage_estimate }` |
+| `GET/POST /production/assets/:id/references` | POST `{ frame_id | media_id | path?, role?, primary?, wardrobe_asset_id?, note? }` -> 201 `{ reference }` (first reference becomes primary; a video contributes its poster) |
+| `PUT /production/assets/:id/references/:ref/primary`, `DELETE .../references/:ref` | exactly one primary per asset |
+| `GET/POST /wardrobe/overrides`, `DELETE /wardrobe/overrides/:id` | `{ character_id, scope_type: shot|scene, scope_id, variant_id? | text? }` |
+| `GET /shots/:shot/wardrobe` | `{ shot_id, wardrobe:[{character, text, basis, source}], rules[6] }` |
+
+### Profiles
+
+`GET /profiles` -> `{ profiles, defaults{image,video,t2v}, fields, components }`; `POST /profiles` (201) / `PUT /profiles/:id` / `DELETE /profiles/:id` for custom profiles (stored in `config.production.profiles`; built-ins cannot be changed; unknown fields and out-of-range values are 400). SSE `profiles.changed`.
+
+### Prompts
+
+| route | notes |
+|---|---|
+| `GET /prompts/kinds` | `{ kinds:[{kind,target,media,profile_setting,components,description}], components }` |
+| `POST /prompts/generate` | `{ shot_ids?, shots?:"shot_0001-shot_0010", range?:"0-180", scene_id?, kinds?, assets?:false, style_id?, profile_id?, dry_run? }` -> job `prompts_generate` (free, deterministic, per-target units); `dry_run` -> `{ targets, shots, assets, kinds, cost_usd:0 }` |
+| `POST /prompts/polish` | `{ ids?, kinds?, status?, max_prompts?=50, dry_run?, allow_unpriced? }`. No text provider -> **409 `PROVIDER_NOT_CONFIGURED`** (prompts unchanged). `dry_run` -> `{ estimate{configured, prompts, calls, input_tokens, output_tokens, cost_usd}, stage_estimate }`. Otherwise job `prompts_polish`: validator refuses output that drops a locked attribute or a character/location name, is empty or too long; accepted text is stored as a new `machine` version with `meta.polish`; user/approved versions are never displaced; already polished prompts are not candidates again |
+| `POST /prompts/check-stale` | `{ persist?: true }` -> `{ checked, stale, prompts:[{id,target_id,kind,stale,reasons[]}] }` |
+| `GET /prompts` | filters `target_type, kind, status, profile, style, target, needs_review, all_versions, limit, offset` -> `{ total, prompts:[<Prompt>] }` |
+| `GET /prompts/:id[?version=n&refs=true]` | `{ prompt }` |
+| `PUT /prompts/:id` | `{ text, negative_text? }` -> new `user` version (400 empty) |
+| `GET /prompts/:id/history` | `{ id, versions:[{version,author,status,active,needs_review,parent_version,chars,style_version,created_at,text}] }` |
+| `GET /prompts/:id/diff?from=1&to=2` | word-level `{ from,to,diff:[{op:equal|insert|delete,text}], summary{inserted_words,deleted_words}, identical }` (`to` defaults to active) |
+| `POST /prompts/:id/approve` / `unapprove` / `dismiss-review` | approve of a stale prompt -> 409 |
+| `POST /prompts/:id/restore` | `{ version }` -> new `user` version |
+| `GET /prompts/:id/references` | reference image paths for the prompt (primary canon reference first, trimmed to the profile slots) |
+| `GET /shots/:shot/prompts` | all active prompts of a shot |
+| `GET /shots/:shot/production[?profile=id]` | `{ shot_id, profile, aspect, duration, cast, wardrobe, flags... }` derivation data for the shot |
+| `GET /prompt-components/:type/:target` | `type` = `shot|asset`: `{ components:[{component, ord, text, machine_text, enabled, edited, needs_review, basis, sources:[{type,id,field?}], flags:[{code,message}], protected_text, locked_literals[], names[], omitted}] }` |
+| `PUT /prompt-components/:type/:target/:component` | `{ text? , enabled? , reset? }` |
+| `POST /prompts/export` | see Exports |
+
+**Prompt object**: `{ id, version, target_type, target_id, kind, profile_id, style_id, style_version, status, author, active, needs_review, parent_version, text, negative_text, chars, components_hash, meta, created_at, pending_review, version_count }`. `meta`: `{ components:[{key, included, reason?, basis, chars, final_chars}], fit{limit,length,dropped[],truncated[],over_limit}, warnings[], required_literals[], required_names[], production{aspect,duration}, polish? , restored_from? }`. `components_hash` covers the recipe version, style, profile and component texts, so unchanged inputs never create a new version.
+
+### Continuity
+
+* `GET /continuity[?shots=..&scene=..&range=..]` -> `{ summary{shots, compared, findings,...}, shots:[{shot_id, scene_id, prev_shot_id, requirements:[...], skipped_reason?}], findings:[{shot_id, prev_shot_id, scene_id, kind, severity, message, basis, data}] }`. Deterministic (same input, same output). Finding kinds: `wardrobe_change`, `location_change`, `time_of_day_change`, `interior_exterior_change`, `lighting_change` (plus character-presence notes); `basis` is only `observed` or `inferred`.
+* `GET /shots/:shot/continuity` -> notes for one shot (what must match the previous shot).
+* `GET /continuity/bible[?style=&scene=&range=]` -> `{ schema:'video-studio.continuity-bible', ... characters, locations, props, vehicles, style, wardrobe, references }` (secrets never included). Written to disk by export format `continuity_bible`.
+
+### Storyboards
+
+`POST /storyboard` `{ format?: "html"|"pdf"|"both" (default both), scene_id?, range?, shots?, shot_ids?, panels_per_page?: 1|2|3|4|6|8|9|12, page?: "letter"|"a4", orientation?: "landscape"|"portrait", aspect?: "source"|"4:3", include_prompts?, include_dialogue?, prompt_kind?, prompt_excerpt_chars?, title?, name?, async? }` -> 200 `{ format, rel, path, panels, pages, scope, layout, files[], url?, pdf_url? }` (404 unknown scene, 400 bad layout). `async:true` -> job `storyboard`. Output: `exports/storyboard/<name>/` with `index.html`, `page-NNN.html`, `img/` (copied frames; HTML is escaped, no scripts) and `storyboard.pdf` (real PDF 1.4 written by a pure-JS writer, embedded JPEG frames, Helvetica). Defaults live in `config.storyboard`.
+
+### Generated media and takes
+
+A **media** row is an imported file (copied into `generated/<media_id>/`, original untouched, SHA-256 dedupe, ffprobe metadata, `thumb.jpg`, `poster.jpg` for video, optional `proxy.mp4`, `sidecar.json`). A **take** attaches media to a shot: `kind keyframe|video`, `take_no` per (shot, kind), `status pending|generated|approved|rejected`, `chosen`, `rating 1-5`, `notes`, `continuity_notes`, `prompt_id/version/text`, `generator, model, seed, settings`. A take sidecar `generated/<media_id>/<take_id>.json` mirrors it.
+
+| route | notes |
+|---|---|
+| `POST /media/import` | `{ path (inside VIDEO_STUDIO_ROOTS), shot_id?, asset_id?, kind?, role?, generator?, model?, seed?, prompt_id?, prompt_version?, notes?, rating?, status?, settings?, as_reference?, primary? }` -> 201 `{ media, take, duplicate }`; duplicate hash returns the existing media and attaches a take to the given shot |
+| `POST /media/upload?filename=..&shot_id=..&kind=..` | raw body (<= 2 GiB), same query keys as import |
+| `GET /media[?kind=&media_type=&shot=&asset=&limit=&offset=]`, `GET /media/:id`, `GET /media-manifest` | media: `{ id, kind, media_type, path, url, width, height, duration, fps, vcodec, acodec, has_audio, hash, thumb_url, poster_url, proxy_url, sidecar, ... }` |
+| `GET /shots/:shot/takes` | `{ shot_id, takes[], chosen:{keyframe,video} }` |
+| `POST /shots/:shot/takes` | `{ kind?, notes?, prompt_id?... }` creates a `pending` take (no media yet) |
+| `GET /takes[?shot=&kind=&status=&chosen=]`, `GET/PUT/DELETE /takes/:id` | `PUT { rating, notes, continuity_notes, ... }` (400 empty body / rating outside 1-5) |
+| `POST /takes/:id/choose` / `unchoose` | one chosen per (shot, kind); choosing marks it `approved`; pending or rejected -> 409 |
+| `POST /takes/:id/reject` `{ note? }`, `POST /takes/:id/status` `{ status }` | allowed: pending -> generated/rejected; generated -> approved/rejected/pending; approved -> generated/rejected; rejected -> generated/pending (else 409) |
+| `POST /takes/:id/attach` `{ media_id }` | attaches media to a pending take (type must match the take kind) |
+| `GET /shots/:shot/compare[?take_ids=a,b]` | `{ shot_id, original{start,end,duration,aspect,frames[],clip_url}, takes[], prompts[], render{endpoint,job} }` data for a side-by-side UI |
+| `POST /compare/render` | `{ shot_id, take_ids? (max 4), height?, fps?, label?, audio?: original|take|none, fit?: none|trim|hold, gap? }` -> job `comparison_render`: original and takes hstacked; `generated/comparisons/...mp4` + `.jpg` poster; result `{rel, url, width, height, duration, fit, cached}`; cached by input hash; labels fall back to none if drawtext is unavailable |
+| `POST /assemble/preview` | `{ shot_ids? | shots? | range? | scene_id?, missing?: skip|original|placeholder, fit?: hold|trim|natural, audio?: none|takes|original, width?, height?, fps?, watermark?, name? }` -> job `assembly_preview`: chosen video take (else chosen keyframe held, else the `missing` policy) per shot in shot order at the ORIGINAL shot durations; output `generated/assembly/<name>.mp4`; result `{rel,url,used,skipped_shots[],timeline:[{shot_id,use: video_take|keyframe_take|original|placeholder,duration,note}],duration}`; fails with "no shot has a chosen take" when nothing is usable |
+| `POST /generate/:media` | **501 `NOT_IMPLEMENTED`** (Phase 4). `GET /production/status` shows `generators.implemented:false` |
+| `GET /production/status` | `{ style, prompts{active,approved,stale,pending_review}, media, takes{total,chosen,by_status}, generators, export_formats }` |
+
+### Exports (Phase 3 formats)
+
+`POST /export` additionally accepts `format` in `prompts`, `storyboard_html`, `storyboard_pdf`, `continuity_bible`, `styles_json`, `media_manifest`, plus `options{...}` (prompts: `shot_ids, shots, range, scene_id, kinds, status, with_refs, name, targets: shots|characters|locations`; storyboard: the storyboard options; `bundle`: `include_generated` default true). `POST /prompts/export` is the same with a flat body. Response `{ format, path, rel, url, files[], count? }`.
+
+* `prompts`: `exports/prompts/<name>/` with `prompts.json` (`{schema:'video-studio.prompts', with_reference_images, prompts:[{prompt_id, version, target, kind, profile, style, status, text, negative_text, reference_images:[paths]}]}`), `prompts.csv` (CRLF, RFC 4180), `kinds/<kind>.txt` (all prompts of a kind, separated), `copy/<target>__<kind>.txt` (one file per prompt for copy-paste into a generator).
+* `continuity_bible`: `exports/continuity-bible/{bible.json,index.html,img/}`. `styles_json`: `exports/styles.json`. `media_manifest`: `exports/media-manifest.json`. `project.json`: schema_version 3, see INTERCHANGE.md. No export contains provider keys.
+
+### SSE events (Phase 3)
+
+| event | `data` |
+|---|---|
+| `style.changed` | `{ id?, version?, op: create|edit|use|archive|restore|shot_override, new_version?, shot_id?, style_id? }` |
+| `canon.changed` | `{ op, ids?, ... }` canon, adaptations, references, wardrobe overrides |
+| `profiles.changed` | `{ id, removed? }` |
+| `prompts.updated` | `{ op: generate|edit|approve|restore|dismiss_review|polish, id?, version?, created?, replaced?, needs_review?, count? }` |
+| `prompts.components` | `{ target_type, target_id, component }` |
+| `prompts.stale` | `{ count, ids[<=200] }` emitted (debounced 400 ms) after style/canon/profile/analysis/scene/shot/location/dialogue changes when prompts turned stale |
+| `media.changed` | `{ op: import|take.*|comparison|assembly, ... }` (comparison: `{shot_id, rel}`, assembly: `{rel}`) |
+| `export.finished` | `{ format, rel }` |
+
+### Pipeline stages (Phase 3)
+
+`prompts_generate` (free; per-target units, never skipped at stage level), `adaptations_generate` (AI, optional), `prompts_polish` (AI, optional; "skipped" when no text provider), `storyboard`, `comparison_render`, `assembly_preview`. None runs as an implicit dependency; `AI_STAGES` is unchanged (`GET /api/capabilities` also returns `production_stages`, `production_ai_stages`, `production_export_formats`, `prompt_kinds`, `generation:{implemented:false}`). `POST /pipeline/estimate` knows `adaptations_generate` and `prompts_polish`. Cache keys are hashes of inputs (analysis, style version, canon, adaptation, profile, recipe version), so unchanged inputs are `cached`.
+
+### Config sections added
+
+`production { style, image_profile, video_profile, t2v_profile, profiles{}, kinds[], continuity_lookback 3, polish{batch_size 6, temperature 0.4, max_output_tokens 1500, concurrency 1}, adapt{batch_size 6, temperature 0.5, max_output_tokens 1500} }`, `storyboard { panels_per_page 6, aspect "4:3", include_prompts, include_dialogue, prompt_kind, prompt_excerpt_chars 240, page "letter", orientation "landscape", title }`, `media { thumb_width 480, proxy "auto", proxy_height 480, crf 24, preset }`, `render { height 360, fps 24, label, audio "original", fit "none", crf, preset, gap 8 }`, `assembly { width, height, fps 24, fit "hold", audio "none", missing "skip", crf, preset, watermark }`.
+
 ## Not provided yet
-Prompt generation/versioned prompt editing (Phase 3) and image/video generation (Phase 4): no endpoints exist; unknown endpoints return 404 `NOT_FOUND`. CLI `prompts` and `generate` print "not implemented" (exit 2).
+Image/video **generation** (Phase 4): `POST /generate/:media` returns 501 and CLI `generate image|video` prints "Phase 4, not implemented" (exit 2). Generate with an external tool and import the result. Unknown endpoints return 404 `NOT_FOUND`.

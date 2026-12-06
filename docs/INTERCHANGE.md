@@ -28,16 +28,18 @@ projects/<slug>/
 
 **Authority rule.** Only `project.sqlite` is read as truth. `project.json` and `metadata.json` are rewritten from it after every shot edit, detection and frame extraction; hand edits are overwritten. All paths stored in the DB (frames, sheets, assets) are project-relative. External sources are stored as absolute paths; `export --format bundle` copies them into `sources/` and rewrites the paths so the directory is fully portable (the bundle is itself a valid project: copy it into any `projects/` directory or point `VIDEO_STUDIO_PROJECTS` at its parent).
 
-## project.json (schema `video-studio.project`, `schema_version` 2)
+## project.json (schema `video-studio.project`, `schema_version` 3)
 
 **Migration note (v1 -> v2).** `schema_version` was bumped from 1 to 2 because `scenes` and `dialogue` (always `[]` in v1) now carry data and new top-level keys were added. All changes are additive: every v1 key keeps its name, type and meaning, so a v1 reader that ignores unknown keys keeps working; a v1 reader that assumed `scenes`/`dialogue` are empty must be updated. `db_schema_version` is now 2. New/changed keys: `scenes`, `sequences`, `dialogue`, `speakers`, `shot_analysis`, `catalog`, `location_profiles` (shapes below). Files exported with schema_version 1 are not re-importable differently: there is no importer in either version (the SQLite file / bundle is the portable form).
+
+**Migration note (v2 -> v3).** `schema_version` is 3 because a top-level `production` object was added (all other keys unchanged, so v2 consumers keep working if they ignore unknown keys). `production` = `{ styles{active, styles[{id,name,builtin,versions[...]}], shot_overrides[]}, canon[{asset_id, fields}], adaptations[{asset_id, style_id, version, author, active, approved, text}], references[{asset_id, path, role, is_primary, ...}], wardrobe_overrides[], profiles[], prompt_components[], prompts[{id, version, target_type, target_id, kind, profile_id, style_id, style_version, status, author, active, text, negative_text, meta}], takes[], media[{id, kind, media_type, path, hash, width, height, duration, ...}] }`. Absent or empty lists mean "nothing produced yet". Config exported for the new sections is `production`, `storyboard`, `media`, `render`, `assembly`. Secrets are never exported (same `redactSecrets` pass).
 
 Secrets: never included. Every object passes through `redactSecrets` (drops keys matching `api_key|token|secret|password|credential|authorization|bearer`), and only known config sections are exported. Phase 1 stores no secrets at all.
 
 ```jsonc
 {
   "schema": "video-studio.project",
-  "schema_version": 2,              // interchange version; additive changes keep it, breaking changes bump it
+  "schema_version": 3,              // interchange version; additive changes keep it, breaking changes bump it
   "db_schema_version": 2,
   "generator": { "name": "video-studio", "version": "0.1.0" },
   "exported_at": "2026-12-04T02:56:43.053Z",
@@ -111,3 +113,12 @@ Single HTML file (inline CSS), per-source table with relative links (`../shots/.
 
 ## bundle
 `exports/bundle-<slug>-<yyyymmddhhmmss>/` (or `--out <dir>`, must be empty): `project.sqlite` (VACUUM INTO copy), `project.json`, `sources/` (originals copied in), `shots/`, `contact-sheets/`, `audio/`, `proxies/`, `scenes/`, `assets/`, `transcripts/`, `generated/`, `cache/pts_*.f64`. Logs, exports and other cache files are excluded.
+
+## Phase 3 exports
+
+* `exports/prompts/<name>/`: `prompts.json` (`schema:"video-studio.prompts"`), `prompts.csv` (`prompt_id,version,target_type,target_id,kind,profile,style,status,author,chars,text,negative_text,reference_images`; CRLF), `kinds/<kind>.txt`, `copy/<target>__<kind>.txt`. With `with_refs` the JSON lists reference image paths (primary canon reference first, limited to the profile's slots).
+* `exports/storyboard/<name>/`: `index.html`, `page-NNN.html`, `img/` and `storyboard.pdf` (PDF 1.4, JPEG frames). HTML is escaped and script-free.
+* `exports/continuity-bible/`: `bible.json` (`schema:"video-studio.continuity-bible"`), `index.html`, `img/`.
+* `exports/styles.json` (`schema:"video-studio.styles"`), `exports/media-manifest.json` (`schema:"video-studio.media-manifest"`: media with hashes and takes with ratings, notes, chosen flags).
+* Bundle: `generated/` (imported media, takes' sidecars, comparison and assembly renders) is copied unless `options.include_generated` is `false`.
+* Generated media directory (inside the project): `generated/<media_id>/{<file>, thumb.jpg, poster.jpg, proxy.mp4, sidecar.json, <take_id>.json}`, `generated/comparisons/`, `generated/assembly/`.

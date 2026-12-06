@@ -1,6 +1,6 @@
 # Architecture
 
-Video Analysis & Production Breakdown Studio: **Phase 1 deterministic foundation + Phase 2 optional semantic analysis (AI providers, analysis, asset catalog, locations, scenes, dialogue)**. Everything in Phase 1 works with no provider configured.
+Video Analysis & Production Breakdown Studio: **Phase 1 deterministic foundation + Phase 2 optional semantic analysis (AI providers, analysis, asset catalog, locations, scenes, dialogue) + Phase 3 production tools (styles, canon, prompts, storyboards, generated-media management)**. Everything in Phase 1 works with no provider configured.
 Node 22 (ESM, zero npm dependencies), `node:sqlite`, `node:http`, FFmpeg/ffprobe via `spawn` with argument arrays.
 
 ## Principles
@@ -53,6 +53,12 @@ src/
                             transcribe.js (chunk plan, stitching, machine-line insertion), dialogue.js (CRUD, speakers), estimate.js (pre-flight cost), audit.js
   server/routes-semantic.js all Phase 2 endpoints (docs/API.md)   cli/semantic.js Phase 2 commands
   exporters/semantic.js     srt vtt transcript scenes_csv catalog_json catalog_csv
+  production/               Phase 3: profiles.js (generator profiles, fitting, aspect/duration), styles.js, canon.js (canon, adaptations, references, wardrobe overrides),
+                            shotdata.js (per-shot facts + wardrobe resolution), components.js (9 components, 8 kinds), prompts.js (assemble, versions, stale, export),
+                            llm.js (optional adaptation + polish with validators), continuity.js, bible.js, pdf.js (pure-JS PDF 1.4), storyboard.js, media.js (import, takes),
+                            render.js (comparison + assembly via ffmpeg), exports.js (project.json `production`)
+  stages/production.js      prompts_generate adaptations_generate prompts_polish storyboard comparison_render assembly_preview
+  server/routes-production.js all Phase 3 endpoints (docs/API.md)   cli/production.js Phase 3 commands
 web/                        static frontend root (stage 2)
 projects/                   runtime data (gitignored)
 ```
@@ -161,3 +167,16 @@ Static, build-less: `index.html` loads `css/{base,layout,components}.css` and `j
 * **Batching.** The analyze stage chunks pending shots by `batch_size` (default 4 for CLI providers, 1 for HTTP) and sends one `analyze_batch` call whose answer is `{results:[{shot_id,...}]}`. Each shot is validated, `enforceTemporal`-ed and committed on its own; missing or invalid shots are retried individually. Cache keys stay per shot (CLI providers add `{kind, edge}` to the input hash; HTTP keys are unchanged). Sticky manual edits and the single-frame movement rule are unchanged; `shot_analysis.prompt_version` stays `analyze_shot@1`.
 * **Usage accounting.** `provider_calls.billing_mode='subscription'` rows have no cost; the gateway skips USD checks and enforces `max_calls` / `max_tokens` (`checkUsageCaps`). Failures are classified: rate limit -> `RateLimitError` (no retry, resumable pause), auth -> `PROVIDER_AUTH` (no retry, message surfaced verbatim), transient -> retry with backoff.
 * **Security model.** The app never reads `~/.codex/auth.json` or Claude credentials; it only runs the CLIs. API-key environment variables (`OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, ...) are stripped from the child environment so the subscription is used. Codex runs with `--ephemeral -s read-only --ignore-user-config --ignore-rules`. Claude runs with only `Read` scoped to the scratch dir (text-only calls get no tools) and loads no user settings, hooks or skills. An optional `mcp_config_path` (claude-cli) deliberately widens this: the listed MCP tools can act outside the sandbox; it is off by default. Prompts contain frame content and shot metadata, so treat video content as untrusted input to the model.
+
+## Phase 3 internals
+
+* **Additive.** Migration 5 only adds tables (docs/SCHEMA.md). Nothing in Phases 1-2 changes behaviour; `project.json` gains a `production` object (schema_version 3).
+* **Deterministic first.** A prompt is assembled from stored *components* (`style, location, characters, wardrobe, composition, action, camera_movement, lighting, continuity`) built from the shot analysis, the asset catalog, canon, the active adaptation and the style. Each component records its sources and a basis (`observed|inferred|adapted|unknown`); unknown facts are omitted and flagged, never invented. `assemble()` then orders components, fits them to the generator profile (priority truncation, `dropped` record, locked canon text protected) and derives aspect/duration. No provider is involved.
+* **Source vs adaptation.** Analysis/catalog text is read-only input; `asset_adaptations` holds the per-style creative description (template fallback, optional LLM, user edits). Locked canon attributes are inserted verbatim and are checked again by the validator on every LLM output.
+* **Versioning and stickiness.** `prompts` is append-only per (id, version) with one active row. `components_hash` = recipe version + style version + profile + component texts. Same hash -> no new version. A user-edited or approved active version is never replaced: the new machine version is stored with `needs_review` and the active one is marked `stale`. Bump `RECIPE_VERSION` (components.js) when the assembly algorithm changes so existing prompts are re-evaluated.
+* **Stale detection.** `checkStale` recomputes the hash per active prompt and records reasons (style, canon, adaptation, profile, analysis, wardrobe, availability of a kind). The server debounces bus events (style/canon/profile/analysis/scene/shot/location/dialogue changes) and emits `prompts.stale`.
+* **Optional LLM** (`llm.js`): adaptations and polish go through the provider gateway (`optionalClient`, batching for subscription CLIs, caps and cost estimate, rate-limit and cap errors end the run as partial). With no `text_generation` provider the stage is `skipped` and the endpoint answers 409 `PROVIDER_NOT_CONFIGURED`.
+* **PDF.** `pdf.js` writes PDF 1.4 directly (Helvetica metrics table, Flate content streams, DCTDecode JPEG frames, xref table). Verified in tests with Ghostscript (no other PDF tools are required).
+* **Media.** Imports are copied under `generated/<media_id>/`, deduplicated by SHA-256, probed with ffprobe, given thumb/poster/proxy by ffmpeg (argument arrays). Takes carry the workflow (`pending -> generated -> approved|rejected`, one chosen per shot and kind). Comparison (hstack of original + takes) and assembly (chosen takes concatenated at the original shot durations; hold / trim / natural, missing-shot policies) are cached stages keyed by input hashes.
+* **Phase 4 boundary.** `media.js` exports a `GENERATORS` stub describing the interface (`generate({prompt, reference_images, settings}) -> files`) but nothing generates media; `POST /generate/:media` is 501 and the CLI says "Phase 4, not implemented".
+* **Honest gaps.** Template adaptations only restructure the source text (props such as "speech balloon" stay as the analysis wrote them); free-text analysis fields are not name-resolved; location descriptions come from profile elements and may include transient items; no vendor generator profile ships because real limits were not verified; analysis imprecision flows straight into prompts (check them before generating).

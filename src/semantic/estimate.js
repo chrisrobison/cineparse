@@ -19,6 +19,7 @@ import { callSeconds } from './timing.js';
 import { selectShots, filterFrom, hasFilter } from '../util/selection.js';
 import { remainingCaps, stageWindows } from '../providers/spend.js';
 import { AI_STAGES } from '../stages/index.js';
+import { estimateAdapt, estimatePolish } from '../production/llm.js';
 
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
 function costOf(client, rec, q, calls) {
@@ -196,7 +197,18 @@ export function estimateScenes(project, opts = {}) {
   return applySubscription(e, llm, project, { imagesPerCall: 0 });
 }
 
-const FNS = { analyze: estimateAnalyze, transcribe: estimateTranscribe, assets_discover: estimateDiscover, locations_consolidate: estimateLocations, scenes_identify: estimateScenes };
+function estimateProd(stage, fn, unitName) {
+  return (project, opts = {}) => {
+    const client = optionalClient(project, 'text_generation');
+    const e = base(stage, 'text_generation', client);
+    const r = fn(project, opts.production ?? {});
+    Object.assign(e, { calls: r.calls, input_tokens: r.input_tokens, output_tokens: r.output_tokens, units: { [unitName]: r[unitName], batch_size: r.batch_size } });
+    e.assumptions.push(client ? `${r.batch_size} ${unitName} per call; output about the same length as the input text` : 'no text_generation provider: this step is optional and is skipped; the deterministic output is already complete');
+    Object.assign(e, costOf(client, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, e.calls));
+    return client?.subscription ? applySubscription(e, client, project, { imagesPerCall: 0 }) : e;
+  };
+}
+const FNS = { adaptations_generate: estimateProd('adaptations_generate', estimateAdapt, 'items'), prompts_polish: estimateProd('prompts_polish', estimatePolish, 'prompts'), analyze: estimateAnalyze, transcribe: estimateTranscribe, assets_discover: estimateDiscover, locations_consolidate: estimateLocations, scenes_identify: estimateScenes };
 export function estimateStages(project, stages = AI_STAGES, opts = {}) {
   const selection = selectionOf(project, opts);
   opts = { ...opts, shotIds: selection.shotIds ?? undefined, range: undefined, shots: undefined };

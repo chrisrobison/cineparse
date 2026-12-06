@@ -4,7 +4,8 @@ Video analysis and production breakdown studio. Decompose any video into shots, 
 
 - **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
 - **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
-- **Phase 3+ (not yet built):** visual styles, production prompt generation, storyboards, image/video generation.
+- **Phase 3 (production tools, backend):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step.
+- **Phase 4 (not yet built):** image/video generation (`generate image|video` prints "Phase 4, not implemented"; generate elsewhere and import with `media import`).
 
 The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
 
@@ -103,7 +104,7 @@ SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `s
 ## Roadmap
 * Phase 1 (this): deterministic shot breakdown, frames, sheets, audio silence, manual editing, exports, API + CLI.
 * Phase 2 (this backend): provider registry + OpenAI-compatible adapter, shot analysis, asset catalog and merge proposals, location consolidation, narrative scenes and sequences, transcription and dialogue, SRT/VTT/CSV/JSON exports, cost tracking and spending caps. The Phase 2 web UI is a separate task.
-* Phase 3: prompt generation and versioned prompt authoring (`prompts` stays unimplemented). Phase 4: image/video generation (interfaces only). Original Phase 2 note: stages are added to `src/stages/index.js` with `modelId` set.
+* Phase 3 (this backend): styles, canon/adaptations, prompts, continuity, storyboards, media/takes, comparison + assembly, exports (docs/API.md "Phase 3"). Phase 4: image/video generation (interfaces only). Original Phase 2 note: stages are added to `src/stages/index.js` with `modelId` set.
 * Later: alternative detectors, richer exports (scene CSV/PDF), collaboration.
 
 ## Extending
@@ -135,3 +136,19 @@ Min-duration enforcement, persistence, manual-shot preservation and caching are 
 * With `pipeline.concurrency > 1`, shot numbering across sources follows completion order (ids stay stable afterwards).
 * Imports hash the whole file synchronously (use `--fast-hash` / `hash: "fast"` for multi-GB files; it is a labelled fingerprint, not a content hash).
 * Frames of a re-detected or edited shot are deleted until `extract` runs again.
+
+## Phase 3 quick start (production tools)
+
+```
+video-studio styles list | use photorealistic-live-action | create "Noir" --from black-and-white-film
+video-studio adapt generate [--llm] ; adapt lock <asset> hair="short spiky orange hair"
+video-studio prompts generate --range 0-180 [--kinds shot_keyframe,image_to_video]
+video-studio prompts list|show|edit|approve|history|diff|restore <id> ; prompts check-stale
+video-studio prompts polish --dry-run          # optional LLM; clean "not configured" without a provider
+video-studio prompts export --name batch1 --with-refs
+video-studio continuity report ; storyboard --format both --scene scene_001
+video-studio media import clip.mp4 --shot shot_0001 --model x ; media choose <take>
+video-studio compare render --shot shot_0001 ; assemble preview --missing original
+video-studio profiles list|add|remove
+```
+Everything is documented in `docs/API.md` (Phase 3). Prompts are deterministic and editable; edits are sticky; nothing is sent to a provider unless you run `adapt generate --llm` or `prompts polish`. Generator profiles are generic (no vendor limits are claimed): define your generator's limits with `profiles add`.

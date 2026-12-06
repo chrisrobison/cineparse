@@ -4,17 +4,18 @@ import { importSource } from '../sources.js';
 import { runStages, runPipeline, retryFailed, pipelineStatus, stageRuns } from '../pipeline.js';
 import { listShots, splitShot, mergeShots, insertBoundary, removeBoundary, moveBoundary, updateShotMeta, getShot } from '../shots.js';
 import { shotJson } from '../shotjson.js';
-import { exportProject, FORMATS, SEMANTIC_FORMATS } from '../exporters/index.js';
+import { exportProject, FORMATS, SEMANTIC_FORMATS, PRODUCTION_FORMATS } from '../exporters/index.js';
 import { startServer } from '../server/server.js';
 import { capabilities } from '../ffmpeg.js';
 import { DEFAULT_PIPELINE, AI_STAGES } from '../stages/index.js';
 import { runSemantic, SEMANTIC_COMMANDS, printEstimate } from './semantic.js';
+import { runProduction, PRODUCTION_COMMANDS } from './production.js';
 import { dryRunPipeline, preflightAi, resumeHint } from '../pipeline.js';
 import { parseTime, parseRange, timecode } from '../util/time.js';
 import { isAbort } from '../util/errors.js';
 import { parseArgs, num } from './args.js';
 
-const LATER = { prompts: 'prompt generation and versioning (Phase 3)', generate: 'image/video generation (Phase 4)' };
+const LATER = { generate: 'image/video generation (Phase 4)' };
 
 export const HELP = `video-studio - Video Analysis & Production Breakdown Studio (deterministic core; optional AI semantic analysis)
 
@@ -54,11 +55,22 @@ SEMANTIC (Phase 2; need a configured provider except where noted)
   assets discover | list [--type t --status s] | proposals | merge <target> <from> | unmerge <merge_id>|<target> <from> | auto-merged | rename <id> <name> | confirm <id> | reject <id>   (no provider needed for edits)
   locations [consolidate]          scenes identify [--range a-b|--shots a-b]|list|merge <t> <from>|split <scene> <shot>|sheets   (identify works without a provider)
   dialogue [--source id --q text]  cost estimate [--stages a,b] [--shots a-b] [--range a-b] [--json]      spend [--json]
+PRODUCTION (Phase 3; deterministic and free; the optional LLM steps need a text_generation provider)
+  styles list|show <id>|create <name> [--from id --medium ...]|edit <id> [--medium ... --note t]|use <id>|history <id>|shot <shot> <style|none>|export
+  adapt generate [--style id --assets a,b --types t --llm --force --dry-run]|show <asset>|edit <asset> <text>|lock <asset> [field=value...] [--unlock]|approve <asset>|refs <asset>|ref <asset> --frame f|--media m
+  prompts generate [--style id --profile id --shots a-b --range a-b --scene id --kinds a,b --no-assets --dry-run]   kinds: character_reference_image character_turnaround_sheet
+           location_establishing_image shot_keyframe image_to_video text_to_video camera_movement character_performance
+  prompts list|show <id>|edit <id> <text>|approve <id>|history <id>|diff <id> <from> [to]|restore <id> <version>|check-stale|polish [--dry-run --max n]|export [--with-refs --kinds a,b --status s --name n]
+  continuity report [--scene id | --range a-b | --shots a-b] [--json]
+  storyboard --format html|pdf|both [--scene id | --range a-b | --shots a-b] [--per-page 6 --aspect 4:3 --page letter|a4 --orientation landscape|portrait --prompts]
+  media import <file> [--shot id | --asset id] [--generator g --model m --seed s --prompt id --notes t --rating n]|list [--shot id]|attach <take> <media>|choose <take>|reject <take>|note <take> --rating n --notes t
+  compare render --shot <id> [--takes a,b --fit none|trim --audio original|take|none]      assemble preview [--shots a-b | --scene id] [--missing skip|original|placeholder]
+  profiles list|show <id>|add <id> [--from id --max-chars n --aspects a,b --durations 5-10]|remove <id>      (generate image|video: Phase 4, not implemented)
 EXPORT
-  export --format ${[...FORMATS, ...SEMANTIC_FORMATS].join('|')} [--out path]
+  export --format ${[...FORMATS, ...SEMANTIC_FORMATS, ...PRODUCTION_FORMATS].join('|')} [--out path]
 SERVER
   serve [--port 8080] [--host 127.0.0.1]
-NOT IMPLEMENTED: ${Object.keys(LATER).join(', ')}
+NOT IMPLEMENTED: generate (Phase 4)
 Times accept seconds (12.5) or [hh:]mm:ss(.ms).`;
 
 function makeUi(project, { quiet = false } = {}) {
@@ -164,6 +176,10 @@ async function run(cmd, args, f, ws, signal) {
 
   if (SEMANTIC_COMMANDS.has(cmd)) {
     const code = await runSemantic(cmd, args, f, { getProject, common, makeUi, summarize, signal });
+    if (code !== null) return code;
+  }
+  if (PRODUCTION_COMMANDS.has(cmd)) {
+    const code = await runProduction(cmd, args, f, { getProject, makeUi, signal });
     if (code !== null) return code;
   }
   switch (cmd) {

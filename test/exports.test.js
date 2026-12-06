@@ -42,7 +42,7 @@ test('project.json: schema_version, exact shot fields, frames, stable ids, no se
   p.db.run('UPDATE project SET settings=?', JSON.stringify({ detect: { threshold: 10 }, provider: { api_key: 'sk-secret-123', token: 'tok-456' } }));
   const r = await exportProject(p, 'json');
   const j = JSON.parse(readFileSync(r.path, 'utf8'));
-  assert.equal(j.schema, 'video-studio.project'); assert.equal(j.schema_version, 2);
+  assert.equal(j.schema, 'video-studio.project'); assert.equal(j.schema_version, 3);
   assert.equal(j.sources.length, 2); assert.equal(j.shots.length, 6);
   for (const k of ['id', 'source_id', 'start', 'end', 'duration', 'detection_score', 'transition_in', 'transition_out', 'review_status', 'detector', 'raw_scores', 'params', 'frames', 'notes', 'tags']) assert.ok(k in j.shots[0], `shot.${k}`);
   assert.deepEqual(j.shots.map((s) => s.id), ['shot_0001', 'shot_0002', 'shot_0003', 'shot_0004', 'shot_0005', 'shot_0006'].map((x) => x));

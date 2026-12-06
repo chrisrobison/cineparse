@@ -10,8 +10,9 @@ import { listDialogue, listSpeakers } from '../semantic/dialogue.js';
 import { buildCatalogJson } from './semantic.js';
 import { proposals } from '../semantic/catalog.js';
 import { unj as _unj } from '../db/db.js';
+import { buildProductionJson } from '../production/exports.js';
 
-export const INTERCHANGE_SCHEMA_VERSION = 2;   // 2: scenes, sequences, dialogue, speakers, shot analysis, asset catalog, location profiles (all additive; v1 readers ignore them)
+export const INTERCHANGE_SCHEMA_VERSION = 3;   // 3: `production` section (styles, adaptations, canon, references, prompts, media/takes manifest; additive). 2: scenes, sequences, dialogue, speakers, shot analysis, asset catalog, location profiles (all additive; v1 readers ignore them)
 let pkgVersion = '0.0.0';
 try { pkgVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version; } catch { /* optional */ }
 
@@ -57,6 +58,7 @@ export function buildProjectJson(project, { portable = false } = {}) {
     location_profiles: project.db.all('SELECT asset_id,data,generated_by,updated_at FROM location_profiles ORDER BY asset_id').map((r) => ({ asset_id: r.asset_id, ..._unj(r.data), generated_by: r.generated_by })),
     audio_events: { silences },
     assets,
+    production: buildProductionJson(project),
     stage_runs: runs,
   });
 }

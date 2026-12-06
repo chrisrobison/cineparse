@@ -65,5 +65,16 @@ Bundles rewrite `path_kind='copied'`, `rel_path`, and null `abs_path`/`original_
 ## audio_events
 `id`, `source_id`, `kind` (`silence`), `start`, `end`, `duration`, `data` JSON.
 
+## Phase 3 tables (migration 5 `phase3_production`, SCHEMA_VERSION 5)
+* `styles(id, name, builtin, current_version, archived, ...)`, `style_versions(style_id, version, data JSON, rendered, data_hash, note)`, `shot_style_overrides(shot_id, style_id)`.
+* `asset_canon(asset_id, fields JSON {key:{value,locked}}, version)`.
+* `asset_adaptations(id, asset_id, style_id, version, text, author template|machine|user, active, needs_review, approved, source_hash, source_snapshot, style_version, provider, model, usage, parent_version)`; unique (asset, style, version); append-only.
+* `canon_references(id, asset_id, source_type shot_frame|upload|generated, source_ref, path, role, is_primary, wardrobe_asset_id, note)`; unique partial index: one primary per asset.
+* `wardrobe_overrides(id, character_id, scope_type shot|scene, scope_id, variant_id, text)`; unique (character, scope).
+* `prompt_components(target_type, target_id, component, ord, machine_text, text, sources JSON {refs, locked_literals, names}, basis observed|inferred|unknown|adapted, flags, protected_text, enabled, edited, needs_review, hash)`.
+* `prompts(id, version, target_type shot|asset, target_id, kind, profile_id, style_id, style_version, components_hash, text, negative_text, status draft|approved|stale, author machine|user, parent_version, active, needs_review, meta JSON)`; primary key (id, version), append-only.
+* `media(id, kind, media_type, path, original_name, original_path, size_bytes, hash UNIQUE, mime, width, height, duration, fps, vcodec, acodec, has_audio, probe, thumb_path, poster_path, proxy_path, sidecar, asset_id)`.
+* `takes(id, shot_id, media_id, take_no, kind keyframe|video, status pending|generated|approved|rejected, chosen, rating, notes, continuity_notes, prompt_id, prompt_version, generator, model, seed, settings, prompt_text)`.
+
 ## Derived files (not tables)
 `project.json` (see INTERCHANGE.md) and `shots/<id>/metadata.json` are regenerated from these tables after edits and stage completion.

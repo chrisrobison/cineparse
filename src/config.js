@@ -1,5 +1,6 @@
 import { deepMerge, hashObject } from './util/stable.js';
 import { badRequest } from './util/errors.js';
+import { validateProfile } from './production/profiles.js';
 
 export const AI_CAPABILITY_KEYS = ['image_analysis', 'video_analysis', 'text_generation', 'image_embedding', 'text_embedding', 'speech_transcription', 'speaker_diarization', 'image_generation', 'video_generation'];
 export const DEFAULT_CONFIG = {
@@ -103,6 +104,22 @@ export const DEFAULT_CONFIG = {
     chunk_seconds: 600, overlap_seconds: 5, language: null, prompt: null, temperature: 0,
     granularities: ['segment', 'word'], max_upload_mib: 24, concurrency: 2,
   },
+  // ---- Phase 3 (production tools). Everything here is deterministic except production.polish / production.adapt (optional text_generation calls).
+  production: {
+    style: 'photorealistic-live-action',   // active (project-level) visual style id
+    image_profile: 'generic-image',        // generator profile for image kinds (character/location/keyframe prompts)
+    video_profile: 'generic-video-i2v',    // image_to_video, camera_movement, character_performance
+    t2v_profile: 'generic-video-t2v',      // text_to_video
+    profiles: {},                          // custom generator profiles by id (see docs/API.md "Generator profiles")
+    kinds: ['character_reference_image', 'character_turnaround_sheet', 'location_establishing_image', 'shot_keyframe', 'image_to_video', 'text_to_video', 'camera_movement', 'character_performance'],
+    continuity_lookback: 3,                // earlier shots of the same scene searched when a character's wardrobe is not stated (carry-forward)
+    polish: { batch_size: 6, temperature: 0.4, max_output_tokens: 1500, concurrency: 1 },
+    adapt: { batch_size: 6, temperature: 0.5, max_output_tokens: 1500 },
+  },
+  storyboard: { panels_per_page: 6, aspect: '4:3', include_prompts: true, include_dialogue: true, prompt_kind: 'shot_keyframe', prompt_excerpt_chars: 240, page: 'letter', orientation: 'landscape', title: null },
+  media: { thumb_width: 480, proxy: 'auto', proxy_height: 480, crf: 24, preset: 'veryfast' },
+  render: { height: 360, fps: 24, label: true, audio: 'original', fit: 'none', crf: 22, preset: 'veryfast', gap: 8 },
+  assembly: { width: null, height: null, fps: 24, fit: 'hold', audio: 'none', missing: 'skip', crf: 20, preset: 'veryfast', watermark: true },
 };
 
 /** keys that never influence cache validity */
@@ -204,6 +221,34 @@ export function validateSettings(patch) {
   if (f) {
     if (f.positions && (!Array.isArray(f.positions) || !f.positions.length || f.positions.some((p) => !(p >= 0 && p <= 1)))) throw badRequest('frames.positions must be fractions in [0,1]');
     if (f.guard_ms != null && !(f.guard_ms >= 0)) throw badRequest('frames.guard_ms must be >= 0');
+  }
+  const pr = patch.production;
+  if (pr) {
+    for (const k of ['style', 'image_profile', 'video_profile', 't2v_profile']) if (pr[k] != null && (typeof pr[k] !== 'string' || !pr[k])) throw badRequest(`production.${k} must be a non-empty string`);
+    if (pr.profiles != null) { if (typeof pr.profiles !== 'object' || Array.isArray(pr.profiles)) throw badRequest('production.profiles must be an object'); for (const [id, v] of Object.entries(pr.profiles)) validateProfile(v, { id }); }
+    if (pr.kinds != null && (!Array.isArray(pr.kinds) || pr.kinds.some((x) => typeof x !== 'string'))) throw badRequest('production.kinds must be an array of prompt kinds');
+    if (pr.continuity_lookback != null && !(Number.isInteger(pr.continuity_lookback) && pr.continuity_lookback >= 1 && pr.continuity_lookback <= 5)) throw badRequest('production.continuity_lookback must be an integer 1..5');
+    for (const k of ['polish', 'adapt']) if (pr[k] != null) for (const [kk, v] of Object.entries(pr[k])) if (!(kk in DEFAULT_CONFIG.production[k])) throw badRequest(`unknown key "production.${k}.${kk}"`); else if (!(typeof v === 'number' && v >= 0)) throw badRequest(`production.${k}.${kk} must be a number >= 0`);
+  }
+  const sb = patch.storyboard;
+  if (sb) {
+    if (sb.panels_per_page != null && !(Number.isInteger(sb.panels_per_page) && sb.panels_per_page >= 1 && sb.panels_per_page <= 12)) throw badRequest('storyboard.panels_per_page must be an integer 1..12');
+    if (sb.aspect != null && !['4:3', '16:9'].includes(sb.aspect)) throw badRequest('storyboard.aspect must be 4:3|16:9');
+    if (sb.page != null && !['letter', 'a4'].includes(sb.page)) throw badRequest('storyboard.page must be letter|a4');
+    if (sb.orientation != null && !['landscape', 'portrait'].includes(sb.orientation)) throw badRequest('storyboard.orientation must be landscape|portrait');
+    for (const k of ['include_prompts', 'include_dialogue']) if (sb[k] != null && typeof sb[k] !== 'boolean') throw badRequest(`storyboard.${k} must be true or false`);
+  }
+  const rd = patch.render;
+  if (rd) {
+    if (rd.audio != null && !['original', 'take', 'none'].includes(rd.audio)) throw badRequest('render.audio must be original|take|none');
+    if (rd.fit != null && !['none', 'speed'].includes(rd.fit)) throw badRequest('render.fit must be none|speed');
+    if (rd.height != null && !(Number.isInteger(rd.height) && rd.height >= 64 && rd.height <= 2160)) throw badRequest('render.height must be an integer 64..2160');
+  }
+  const asm = patch.assembly;
+  if (asm) {
+    if (asm.fit != null && !['trim', 'hold', 'speed'].includes(asm.fit)) throw badRequest('assembly.fit must be trim|hold|speed');
+    if (asm.audio != null && !['none', 'takes'].includes(asm.audio)) throw badRequest('assembly.audio must be none|takes');
+    if (asm.missing != null && !['skip', 'black', 'source_frame'].includes(asm.missing)) throw badRequest('assembly.missing must be skip|black|source_frame');
   }
   return patch;
 }

@@ -6,19 +6,20 @@ import { DB } from '../db/db.js';
 import { buildProjectJson } from './json.js';
 import { StudioError } from '../util/errors.js';
 
-const COPY_DIRS = ['proxies', 'audio', 'shots', 'scenes', 'assets', 'contact-sheets', 'transcripts', 'generated'];
+const COPY_DIRS = ['proxies', 'audio', 'shots', 'scenes', 'assets', 'contact-sheets', 'transcripts'];
 
-export async function exportBundle(project, outDir, { includeSources = true, signal, onProgress } = {}) {
+export async function exportBundle(project, outDir, { includeSources = true, includeGenerated = true, signal, onProgress } = {}) {
+  const dirs = includeGenerated ? [...COPY_DIRS, 'generated'] : COPY_DIRS;
   if (existsSync(outDir) && (await readdir(outDir)).length) throw new StudioError(`Bundle directory is not empty: ${outDir}`, { code: 'EXISTS', status: 409 });
   await mkdir(outDir, { recursive: true });
   for (const d of ['sources', 'cache', 'logs', 'exports']) await mkdir(join(outDir, d), { recursive: true });
   project.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const dbFile = join(outDir, 'project.sqlite');
   project.db.exec(`VACUUM INTO '${dbFile.replace(/'/g, "''")}'`);
-  const steps = COPY_DIRS.length + 2 + project.sources().length;
+  const steps = dirs.length + 2 + project.sources().length;
   let n = 0;
   const tick = () => onProgress?.(++n / steps);
-  for (const d of COPY_DIRS) { if (existsSync(project.path(d))) await cp(project.path(d), join(outDir, d), { recursive: true, dereference: true }); tick(); }
+  for (const d of dirs) { if (existsSync(project.path(d))) await cp(project.path(d), join(outDir, d), { recursive: true, dereference: true }); tick(); }
   for (const f of await readdir(project.path('cache')).catch(() => [])) if (f.startsWith('pts_')) await copyFile(project.path('cache', f), join(outDir, 'cache', f));
   tick();
   const copied = [];
@@ -43,5 +44,5 @@ export async function exportBundle(project, outDir, { includeSources = true, sig
   try { writeFileSync(join(outDir, 'project.json'), JSON.stringify(buildProjectJson(b, { portable: false }), null, 2)); } finally { b.close(); }
   await rm(join(outDir, 'project.sqlite-wal'), { force: true });
   await rm(join(outDir, 'project.sqlite-shm'), { force: true });
-  return { dir: outDir, sources_copied: copied };
+  return { dir: outDir, sources_copied: copied, generated_included: includeGenerated };
 }
