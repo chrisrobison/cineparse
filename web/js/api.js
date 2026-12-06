@@ -140,6 +140,83 @@ export const api = {
   renameSpeaker: (s, body) => req('POST', `${P(s)}/speakers/rename`, body),
   transcriptUrl: (s, format, source) => `${P(s)}/transcript${qs({ format, source })}`,
   audit: (s, q) => req('GET', `${P(s)}/audit${qs(q)}`),
+
+  // ---- Phase 3: styles, profiles, canon, prompts, continuity, storyboards, media/takes
+  styles: (s, q) => req('GET', `${P(s)}/styles${qs(q)}`),
+  style: (s, id, version) => req('GET', `${P(s)}/styles/${encodeURIComponent(id)}${qs({ version })}`),
+  createStyle: (s, body) => req('POST', `${P(s)}/styles`, body),
+  putStyle: (s, id, body) => req('PUT', `${P(s)}/styles/${encodeURIComponent(id)}`, body),
+  styleHistory: (s, id) => req('GET', `${P(s)}/styles/${encodeURIComponent(id)}/history`),
+  archiveStyle: (s, id, archived = true) => req('POST', `${P(s)}/styles/${encodeURIComponent(id)}/archive`, { archived }),
+  setActiveStyle: (s, style_id) => req('PUT', `${P(s)}/styles/active`, { style_id }),
+  shotStyle: (s, shot) => req('GET', `${P(s)}/shots/${shot}/style`),
+  setShotStyle: (s, shot, style_id) => req('PUT', `${P(s)}/shots/${shot}/style`, { style_id }),
+  profiles: (s) => req('GET', `${P(s)}/profiles`),
+  createProfile: (s, body) => req('POST', `${P(s)}/profiles`, body),
+  putProfile: (s, id, body) => req('PUT', `${P(s)}/profiles/${encodeURIComponent(id)}`, body),
+  deleteProfile: (s, id) => req('DELETE', `${P(s)}/profiles/${encodeURIComponent(id)}`),
+  pAssets: (s, q) => req('GET', `${P(s)}/production/assets${qs(q)}`),
+  pAsset: (s, id, style) => req('GET', `${P(s)}/production/assets/${encodeURIComponent(id)}${qs({ style })}`),
+  canon: (s, id) => req('GET', `${P(s)}/production/assets/${encodeURIComponent(id)}/canon`),
+  putCanon: (s, id, fields) => req('PUT', `${P(s)}/production/assets/${encodeURIComponent(id)}/canon`, { fields }),
+  lockCanon: (s, id, keys, locked = true) => req('POST', `${P(s)}/production/assets/${encodeURIComponent(id)}/canon/lock`, { keys, locked }),
+  adaptation: (s, id, style) => req('GET', `${P(s)}/production/assets/${encodeURIComponent(id)}/adaptations${qs({ style })}`),
+  putAdaptation: (s, id, body) => req('PUT', `${P(s)}/production/assets/${encodeURIComponent(id)}/adaptations`, body),
+  adaptationOp: (s, id, op, body) => req('POST', `${P(s)}/production/assets/${encodeURIComponent(id)}/adaptations/${op}`, body || {}),
+  adaptGenerate: (s, body) => req('POST', `${P(s)}/adaptations/generate`, body || {}),
+  references: (s, id) => req('GET', `${P(s)}/production/assets/${encodeURIComponent(id)}/references`),
+  addReference: (s, id, body) => req('POST', `${P(s)}/production/assets/${encodeURIComponent(id)}/references`, body),
+  primaryReference: (s, id, ref) => req('PUT', `${P(s)}/production/assets/${encodeURIComponent(id)}/references/${ref}/primary`, {}),
+  deleteReference: (s, id, ref) => req('DELETE', `${P(s)}/production/assets/${encodeURIComponent(id)}/references/${ref}`),
+  wardrobeOverrides: (s) => req('GET', `${P(s)}/wardrobe/overrides`),
+  addWardrobeOverride: (s, body) => req('POST', `${P(s)}/wardrobe/overrides`, body),
+  deleteWardrobeOverride: (s, id) => req('DELETE', `${P(s)}/wardrobe/overrides/${id}`),
+  shotWardrobe: (s, shot) => req('GET', `${P(s)}/shots/${shot}/wardrobe`),
+
+  promptKinds: (s) => req('GET', `${P(s)}/prompts/kinds`),
+  promptsGenerate: (s, body) => req('POST', `${P(s)}/prompts/generate`, body || {}),
+  promptsPolish: (s, body) => req('POST', `${P(s)}/prompts/polish`, body || {}),
+  checkStale: (s, persist = true) => req('POST', `${P(s)}/prompts/check-stale`, { persist }),
+  prompts: (s, q) => req('GET', `${P(s)}/prompts${qs({ limit: 5000, ...q })}`),
+  prompt: (s, id, q) => req('GET', `${P(s)}/prompts/${id}${qs(q)}`),
+  putPrompt: (s, id, body) => req('PUT', `${P(s)}/prompts/${id}`, body),
+  promptHistory: (s, id) => req('GET', `${P(s)}/prompts/${id}/history`),
+  promptDiff: (s, id, from, to) => req('GET', `${P(s)}/prompts/${id}/diff${qs({ from, to })}`),
+  promptOp: (s, id, op, body) => req('POST', `${P(s)}/prompts/${id}/${op}`, body || {}),
+  promptRefs: (s, id) => req('GET', `${P(s)}/prompts/${id}/references`),
+  shotProduction: (s, shot, profile) => req('GET', `${P(s)}/shots/${shot}/production${qs({ profile })}`),
+  components: (s, type, target) => req('GET', `${P(s)}/prompt-components/${type}/${encodeURIComponent(target)}`),
+  putComponent: (s, type, target, comp, body) => req('PUT', `${P(s)}/prompt-components/${type}/${encodeURIComponent(target)}/${comp}`, body),
+  promptsExport: (s, body) => req('POST', `${P(s)}/prompts/export`, body || {}),
+
+  continuity: (s, q) => req('GET', `${P(s)}/continuity${qs(q)}`),
+  shotContinuity: (s, shot) => req('GET', `${P(s)}/shots/${shot}/continuity`),
+  bible: (s, q) => req('GET', `${P(s)}/continuity/bible${qs(q)}`),
+  storyboard: (s, body) => req('POST', `${P(s)}/storyboard`, body || {}),
+
+  productionStatus: (s) => req('GET', `${P(s)}/production/status`),
+  mediaImport: (s, body) => req('POST', `${P(s)}/media/import`, body),
+  mediaList: (s, q) => req('GET', `${P(s)}/media${qs({ limit: 2000, ...q })}`),
+  mediaManifest: (s) => req('GET', `${P(s)}/media-manifest`),
+  shotTakes: (s, shot) => req('GET', `${P(s)}/shots/${shot}/takes`),
+  createTake: (s, shot, body) => req('POST', `${P(s)}/shots/${shot}/takes`, body || {}),
+  takes: (s, q) => req('GET', `${P(s)}/takes${qs({ limit: 5000, ...q })}`),
+  putTake: (s, id, body) => req('PUT', `${P(s)}/takes/${id}`, body),
+  deleteTake: (s, id) => req('DELETE', `${P(s)}/takes/${id}`),
+  takeOp: (s, id, op, body) => req('POST', `${P(s)}/takes/${id}/${op}`, body || {}),
+  compare: (s, shot, ids) => req('GET', `${P(s)}/shots/${shot}/compare${qs({ take_ids: ids?.length ? ids.join(',') : '' })}`),
+  renderCompare: (s, body) => req('POST', `${P(s)}/compare/render`, body),
+  assemble: (s, body) => req('POST', `${P(s)}/assemble/preview`, body || {}),
+  /** Upload a File/Blob as generated media (raw body). Query keys as POST /media/import. */
+  async uploadMedia(s, file, q = {}) {
+    let res;
+    try {
+      res = await fetch(`${P(s)}/media/upload${qs({ filename: file.name, ...q })}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+    } catch { throw new ApiError('Cannot reach the server (is it running?)', { code: 'NETWORK' }); }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(json?.error?.message || `Upload failed (${res.status})`, { code: json?.error?.code, status: res.status });
+    return json;
+  },
   /** Upload raw image bytes (File/Blob) as a reference image. */
   async uploadImage(s, id, file, { note, shot_id } = {}) {
     let res;

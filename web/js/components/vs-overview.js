@@ -29,6 +29,7 @@ class VsOverview extends VsElement {
               <button class="btn" data-r="audio">Audio</button><button class="btn" data-r="proxy">Proxy</button><button class="btn" data-r="retry">Retry failed</button>
               <label class="inl"><input type="checkbox" class="force"> Force (ignore caches)</label></div>
             <vs-progress></vs-progress></section>
+          <section class="panel"><h2>Production pipeline <a class="small" href="#/project/${encodeURIComponent(state.slug || '')}/production">Open Production</a></h2><vs-prod-pipeline></vs-prod-pipeline></section>
           <section class="panel"><h2>AI analysis <a class="small" href="#/project/${encodeURIComponent(state.slug || '')}/ai">AI &amp; Providers</a></h2><vs-ai-run></vs-ai-run></section>
           <section class="panel"><h2>Settings</h2><vs-config-form></vs-config-form></section>
           <section class="panel"><h2>Export</h2><vs-export-panel></vs-export-panel></section>

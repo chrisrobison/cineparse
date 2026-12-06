@@ -1,6 +1,7 @@
 // Entry point: registers every custom element, then the app shell boots itself (vs-app reads the URL hash).
 import './store.js';
 import './sem.js';
+import './prod.js';
 import './components/vs-toasts.js';
 import './components/vs-confirm.js';
 import './components/vs-dialog.js';
@@ -30,6 +31,20 @@ import './components/vs-asset-detail.js';
 import './components/vs-assets-page.js';
 import './components/vs-dialogue-page.js';
 import './components/vs-timeline.js';
+import './components/vs-job-bar.js';
+import './components/vs-original-ref.js';
+import './components/vs-prompt-panel.js';
+import './components/vs-takes-panel.js';
+import './components/vs-compare-panel.js';
+import './components/vs-production-page.js';
+import './components/vs-styles-page.js';
+import './components/vs-continuity-page.js';
+import './components/vs-storyboard-page.js';
+import './components/vs-profiles-page.js';
+import './components/vs-prompts-page.js';
+import './components/vs-media-page.js';
+import './components/vs-canon-panel.js';
+import './components/vs-prod-pipeline.js';
 import './components/vs-app.js';
 
 window.addEventListener('unhandledrejection', (e) => console.error('Unhandled rejection:', e.reason));

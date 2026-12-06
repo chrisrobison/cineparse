@@ -286,7 +286,7 @@ class VsInspector extends VsElement {
         <button class="btn" data-act="reextract" ${busy} title="Re-extract reference frames${multi ? ' for the selected shots' : ''}">Re-extract frames</button>
         <button class="btn" data-act="redetect" disabled>Re-detect range</button></div>
         <button class="btn btn-wide" data-act="analyze" ${busy} title="${configured('image_analysis') ? 'Send this shot\'s frames to the image-analysis model (a cost estimate is shown first)' : 'No image-analysis provider is selected. Configure one in AI & Providers'}">${this.views.get(sh.id)?.exists ? 'Re-analyze this shot' : 'Analyze this shot'}</button>
-        <button class="btn btn-wide btn-gen" disabled title="Prompt generation arrives in Phase 3">Generate production prompt (Phase 3)</button></div>`;
+        <a class="btn btn-wide btn-gen" href="#/project/${encodeURIComponent(state.slug)}/production/${esc(sh.id)}" title="Open this shot in Production: prompts, takes and comparison">Open in Production (prompts and takes)</a></div>`;
     this.paintRange();
   }
 }

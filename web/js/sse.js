@@ -4,7 +4,8 @@ const TYPES = ['hello', 'project.created', 'project.deleted', 'config.changed', 
   'pipeline.started', 'pipeline.finished', 'pipeline.failed', 'pipeline.cancelled',
   'stage.started', 'stage.progress', 'stage.finished', 'stage.cached', 'stage.failed', 'stage.cancelled',
   'shots.changed', 'shots.invalidated', 'frames.updated', 'sheets.updated', 'export.finished',
-  'stage.skipped', 'stage.rate_limited', 'cost.updated', 'spend.cap_hit', 'analysis.updated', 'assets.changed', 'catalog.proposals', 'locations.updated', 'scenes.changed', 'dialogue.changed'];
+  'stage.skipped', 'stage.rate_limited', 'cost.updated', 'spend.cap_hit', 'analysis.updated', 'assets.changed', 'catalog.proposals', 'locations.updated', 'scenes.changed', 'dialogue.changed',
+  'style.changed', 'canon.changed', 'profiles.changed', 'prompts.updated', 'prompts.components', 'prompts.stale', 'media.changed'];
 
 export class SseClient {
   /** @param {{onEvent:(type:string,msg:object)=>void,onStatus:(s:'connecting'|'open'|'lost')=>void}} h */

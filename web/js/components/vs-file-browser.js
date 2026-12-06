@@ -7,15 +7,15 @@ import { bytes, ago } from '../util/time.js';
 class VsFileBrowser extends VsElement {
   init() {
     this.hidden = true; this.hiddenFiles = false; this.data = null; this.sel = '';
-    this.sub('filebrowser', ({ resolve }) => this.open(resolve));
+    this.sub('filebrowser', ({ resolve, title, hint }) => this.open(resolve, { title, hint }));
   }
-  async open(resolve) {
+  async open(resolve, { title, hint } = {}) {
     this.resolve = resolve; this.hidden = false; this.prevFocus = document.activeElement; this.sel = ''; this.err = '';
     this.innerHTML = `<div class="modal-back"><div class="modal modal-wide fb" role="dialog" aria-modal="true" aria-labelledby="fb-t">
-      <div class="modal-head"><h3 id="fb-t">Choose a video on the server</h3><button class="btn btn-icon fb-x" aria-label="Close">&times;</button></div>
+      <div class="modal-head"><h3 id="fb-t">${esc(title || 'Choose a video on the server')}</h3><button class="btn btn-icon fb-x" aria-label="Close">&times;</button></div>
       <div class="fb-path"><button class="btn btn-sm fb-up">Up</button><button class="btn btn-sm fb-roots">Roots</button><span class="fb-crumb mono"></span><label class="inl"><input type="checkbox" class="fb-hid"> hidden</label></div>
       <div class="fb-list" role="listbox" tabindex="0" aria-label="Files and folders"></div>
-      <div class="fb-err" role="alert"></div>
+      ${hint ? `<p class="dim small fb-hint">${esc(hint)}</p>` : ''}<div class="fb-err" role="alert"></div>
       <div class="fb-foot"><input class="fb-sel mono" type="text" aria-label="Selected file path" placeholder="/absolute/path/to/video.mp4"><button class="btn fb-cancel">Cancel</button><button class="btn btn-primary fb-ok" disabled>Choose</button></div></div></div>`;
     const q = (s) => this.querySelector(s);
     q('.fb-x').onclick = q('.fb-cancel').onclick = () => this.done(null);

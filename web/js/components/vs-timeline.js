@@ -2,6 +2,7 @@ import { VsElement } from '../util/element.js';
 import { esc, icon, clamp } from '../util/dom.js';
 import { state, bus, prefs, seek, selectShot, setRange, duration, fps, frameDur, shotIndexAt, thumbUrl, selectedShot, shotPos, goEntity } from '../store.js';
 import { sem, setFocusScene, analysisOf } from '../sem.js';
+import { dotState, STATUS_LABEL } from '../prod.js';
 import { hslFor } from '../util/fmt.js';
 import { splitAtPlayhead, insertBoundaryAt, mergeShot, removeBoundaryOf, moveBoundary, reExtract, setReview } from '../actions.js';
 import { openRedetect } from '../ui.js';
@@ -14,7 +15,7 @@ const TRACKS = [
   { id: 'locations', label: 'Locations', h: 20, color: '#3a746d', empty: 'No location data: analyze shots first' },
   { id: 'characters', label: 'Characters', h: 32, color: '#876c42', empty: 'No character links: analyze shots, then "Discover assets"' },
   { id: 'dialogue', label: 'Dialogue', h: 20, color: '#456d8e', empty: 'No dialogue: run "Transcribe" (Dialogue page)' },
-  { id: 'generated', label: 'Generated', h: 18, color: '#414754', phase: 'Phase 3/4' },
+  { id: 'generated', label: 'Generated', h: 18, color: '#414754', empty: 'No prompts yet: open Production and generate prompts' },
 ];
 let y = RULER_H + GAP;
 for (const t of TRACKS) { t.y = y; y += t.h + GAP; }
@@ -23,6 +24,7 @@ const SHOTS = TRACKS[0];
 const C = { bg: '#1d222a', lane: '#21262f', grid: '#303944', text: '#adb7c7', dim: '#8795aa', sel: '#5789c1', multi: '#4a76a8', head: '#f48b79', auto: '#3f5977', reviewed: '#5fbf8f', manual: '#e4b957' };
 const STEPS = [[0.05, 5], [0.1, 5], [0.2, 4], [0.5, 5], [1, 5], [2, 4], [5, 5], [10, 5], [15, 3], [30, 6], [60, 6], [120, 4], [300, 5], [600, 5], [900, 3], [1800, 6], [3600, 6], [7200, 4]];
 
+const GEN_COLOR = { none: '#414754', draft: '#c9a042', approved: '#4da36f', stale: '#c9703a', take: '#4a8fd8' };
 const imgCache = new Map();
 
 /** Multitrack canvas timeline: ruler, shot blocks (with thumbnails), placeholder tracks, playhead, range selection, boundary editing. */
@@ -76,6 +78,7 @@ class VsTimeline extends VsElement {
     this.sub('timeline:cmd', ({ cmd }) => this.cmd(cmd));
     this.sub('player', () => this.requestDraw());
     ['sem:scenes', 'sem:analysis', 'sem:links', 'sem:dialogue', 'sem:assets'].forEach((t) => this.sub(t, () => { this.buildData(); this.requestDraw(); }));
+    ['prod:prompts', 'prod:takes'].forEach((t) => this.sub(t, () => { this.buildData(); this.requestDraw(); }));
     this.sub('sem:focus', () => { const sc = sem.sceneById.get(sem.focusScene); if (sc) this.ensureRangeVisible(sc.start, sc.end); this.requestDraw(); });
     this.sub('project', (e) => { if (['loaded', 'updated'].includes(e.kind)) { this.buildData(); this.requestDraw(); } });
     this.buildData();
@@ -101,7 +104,9 @@ class VsTimeline extends VsElement {
     }
     const lines = sem.lines.filter((l) => !src || l.source_id === src).map((l) => ({ start: l.start, end: l.end, label: l.text.trim(), line: l, id: l.id }));
     let maxLine = 0; for (const l of lines) maxLine = Math.max(maxLine, l.end - l.start);
-    this.data = { scenes, locations: locs, characters: chars, dialogue: lines, maxLine };
+    const gen = []; let any = false;
+    for (const sh of state.shots) { const k = dotState(sh.id); if (k !== 'none') any = true; gen.push({ start: sh.start, end: sh.end, id: sh.id, shotId: sh.id, label: STATUS_LABEL[k], key: k, color: GEN_COLOR[k] }); }
+    this.data = { scenes, locations: locs, characters: chars, dialogue: lines, generated: any ? gen : [], maxLine };
   }
   /** index of the first item that may be visible at t (items sorted by start; lines may overlap, hence maxLine) */
   firstIdx(arr, t, back = 0) {
@@ -233,8 +238,7 @@ class VsTimeline extends VsElement {
     this.drawRuler(t1, dur);
     this.drawShots(t1);
     for (const tr of TRACKS.slice(1)) {
-      if (tr.phase) { ctx.fillStyle = 'rgba(135,149,170,.55)'; ctx.font = 'italic 10px ui-sans-serif, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(`${tr.phase}: not available yet`, LABEL_W + (W - LABEL_W) / 2, tr.y + tr.h / 2 + 0.5); }
-      else this.drawLane(tr, t1);
+      this.drawLane(tr, t1);
     }
     this.drawSceneBounds(t1);
     // end of media
@@ -357,7 +361,7 @@ class VsTimeline extends VsElement {
     if (y < RULER_H) return { zone: 'ruler' };
     const track = TRACKS.find((t) => y >= t.y - 1 && y <= t.y + t.h + 1) || null;
     const out = { zone: 'track', track, t: this.T(x) };
-    if (track && ['scenes', 'locations', 'characters', 'dialogue'].includes(track.id)) out.item = this.itemAt(track.id, out.t);
+    if (track && ['scenes', 'locations', 'characters', 'dialogue', 'generated'].includes(track.id)) out.item = this.itemAt(track.id, out.t);
     if (track?.id === 'shots') {
       const i = shotIndexAt(out.t);
       if (i >= 0) {
@@ -422,7 +426,7 @@ class VsTimeline extends VsElement {
       this.tip.style.left = `${clamp(x + 12, 0, this.W - 220)}px`; this.tip.style.top = `${y + 18}px`;
     } else if (h.item) {
       const it = h.item; this.tip.hidden = false;
-      const extra = h.track.id === 'scenes' ? ` · ${it.scene.shot_count} shots${it.scene.location ? ' · ' + esc(it.scene.location.name) : ''}` : h.track.id === 'dialogue' ? ` · ${esc(it.line.character_name || (it.line.speaker_label !== 'unknown' ? it.line.speaker_label : 'unknown speaker'))}${it.line.edited ? ' · edited' : ''}` : h.track.id === 'locations' ? ` · ${it.shots} shot${it.shots > 1 ? 's' : ''}` : '';
+      const extra = h.track.id === 'scenes' ? ` · ${it.scene.shot_count} shots${it.scene.location ? ' · ' + esc(it.scene.location.name) : ''}` : h.track.id === 'dialogue' ? ` · ${esc(it.line.character_name || (it.line.speaker_label !== 'unknown' ? it.line.speaker_label : 'unknown speaker'))}${it.line.edited ? ' · edited' : ''}` : h.track.id === 'locations' ? ` · ${it.shots} shot${it.shots > 1 ? 's' : ''}` : h.track.id === 'generated' ? ' · click to select the shot' : '';
       this.tip.innerHTML = `<b>${esc(it.label.slice(0, 80))}</b> · ${tc(it.start, false)}–${tc(it.end, false)}${extra}`;
       this.tip.style.left = `${clamp(x + 12, 0, this.W - 260)}px`; this.tip.style.top = `${y + 18}px`;
     } else if (h.zone === 'track') { this.tip.hidden = false; this.tip.textContent = tc(h.t); this.tip.style.left = `${clamp(x + 12, 0, this.W - 120)}px`; this.tip.style.top = `${y + 18}px`; }
@@ -447,6 +451,7 @@ class VsTimeline extends VsElement {
     }
   }
   clickItem(track, it) {
+    if (track === 'generated') { selectShot(it.shotId, { origin: 'tl' }); seek(this.snapFloor(it.start + 1e-3), 'tl'); return; }
     seek(this.snapFloor(it.start + 1e-3), 'tl');
     if (track === 'scenes') setFocusScene(it.id);
   }

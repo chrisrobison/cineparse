@@ -178,6 +178,7 @@ test('reference selection from generated media and frames; one primary; wardrobe
 test('comparison_render job: side-by-side original | take, correct size/duration; compare data API; cached on repeat', async () => {
   const view = (await api('GET', `${P()}/shots/shot_0001/compare`)).json;
   assert.ok(view.original.frames.length >= 1 && view.takes.length === 2 && view.original.duration > 1);
+  assert.match(view.original.clip_url, /^\/media\/[^/]+\/video\/video_\d+$/, 'clip_url points at the source video');
   const j = await job(`${P()}/compare/render`, { shot_id: 'shot_0001', take_ids: [t1.id], height: 120, label: false });
   assert.equal(j.status, 'finished', JSON.stringify(j));
   const rel = j.results[0].output ?? null;

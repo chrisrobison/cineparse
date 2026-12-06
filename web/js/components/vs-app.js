@@ -4,9 +4,9 @@ import { state, bus, prefs, applyRoute, navigate, seek, selectByOffset, selectSh
 import { splitAtPlayhead, insertBoundaryAt, mergeShot, removeBoundaryOf, setReview } from '../actions.js';
 import { showShortcuts, openRedetect } from '../ui.js';
 
-const PHASE = new Set(['prompts', 'generated']);
+const PAGE_TAG = { overview: 'vs-overview', shots: 'vs-shots-page', sheets: 'vs-sheets', export: 'vs-export-page', ai: 'vs-ai-page', scenes: 'vs-scenes-page', dialogue: 'vs-dialogue-page', production: 'vs-production-page', prompts: 'vs-prompts-page', generated: 'vs-media-page', styles: 'vs-styles-page', continuity: 'vs-continuity-page', storyboard: 'vs-storyboard-page', profiles: 'vs-profiles-page' };
 const ASSET_PAGES = new Set(['characters', 'locations', 'props', 'vehicles']);
-const MEDIA_PAGES = new Set(['scenes', 'dialogue', ...ASSET_PAGES]);
+const MEDIA_PAGES = new Set(['scenes', 'dialogue', 'production', ...ASSET_PAGES]);
 
 /** Application shell: grid layout, page switching, splitters and global keyboard shortcuts. */
 class VsApp extends VsElement {
@@ -38,11 +38,11 @@ class VsApp extends VsElement {
     this.dataset.layout = layout; this.dataset.page = page;
     if (this.curPage === page) return;
     this.curPage = page;
-    const tag = page === 'home' ? 'vs-welcome' : page === 'overview' ? 'vs-overview' : page === 'shots' ? 'vs-shots-page' : page === 'sheets' ? 'vs-sheets' : page === 'export' ? 'vs-export-page' : page === 'ai' ? 'vs-ai-page' : page === 'scenes' ? 'vs-scenes-page' : page === 'dialogue' ? 'vs-dialogue-page' : ASSET_PAGES.has(page) ? 'vs-assets-page' : 'vs-phase-page';
+    const tag = page === 'home' ? 'vs-welcome' : ASSET_PAGES.has(page) ? 'vs-assets-page' : PAGE_TAG[page] || 'vs-phase-page';
     const el = document.createElement(tag);
-    if (PHASE.has(page) || ASSET_PAGES.has(page)) el.setAttribute('page', page);
+    if (ASSET_PAGES.has(page)) el.setAttribute('page', page);
     this.page.replaceChildren(el);
-    document.title = page === 'home' ? 'Video Breakdown Studio' : `${page === 'ai' ? 'AI & Providers' : page[0].toUpperCase() + page.slice(1)} · Video Breakdown Studio`;
+    document.title = page === 'home' ? 'Video Breakdown Studio' : `${page === 'ai' ? 'AI & Providers' : page === 'generated' ? 'Generated media' : page[0].toUpperCase() + page.slice(1)} · Video Breakdown Studio`;
   }
 
   startSplit(e, el) {
@@ -63,6 +63,8 @@ class VsApp extends VsElement {
     if (e.defaultPrevented || isTyping() || e.ctrlKey || e.metaKey) return;
     if (document.querySelector('vs-confirm:not([hidden]),vs-dialog:not([hidden]),vs-lightbox:not([hidden]),vs-file-browser:not([hidden]),vs-redetect:not([hidden])')) return;
     const k = e.key;
+    // the Production page owns J/K, arrows, Space and C (shot navigation and playing the original)
+    if (state.route.page === 'production' && ['j', 'J', 'k', 'K', 'ArrowLeft', 'ArrowRight', ' ', 'c', 'C', 'l', 'L'].includes(k)) return;
     if (k === '?' || (k === '/' && e.shiftKey)) { e.preventDefault(); return showShortcuts(); }
     if (!state.slug) return;
     const fd = frameDur();

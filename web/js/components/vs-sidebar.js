@@ -1,12 +1,14 @@
 import { VsElement } from '../util/element.js';
 import { state } from '../store.js';
 import { sem, assetCount } from '../sem.js';
+import { prod } from '../prod.js';
 import { PAGE_TYPES } from '../util/fmt.js';
 
 const GROUPS = [
   ['PROJECT', [['overview', 'Overview'], ['shots', 'Shots', 'shots'], ['sheets', 'Contact sheets'], ['scenes', 'Scenes', 'scenes']]],
   ['ASSETS', [['characters', 'Characters', 'characters'], ['locations', 'Locations', 'locations'], ['props', 'Props', 'props'], ['vehicles', 'Vehicles', 'vehicles']]],
-  ['PRODUCTION', [['dialogue', 'Dialogue', 'dialogue'], ['prompts', 'Prompts', 'P3'], ['generated', 'Generated media', 'P3'], ['ai', 'AI & Providers'], ['export', 'Export']]],
+  ['PRODUCTION', [['production', 'Production'], ['prompts', 'Prompts', 'prompts'], ['generated', 'Generated media', 'media'], ['styles', 'Styles'], ['continuity', 'Continuity', 'cont'], ['storyboard', 'Storyboard'], ['profiles', 'Profiles']]],
+  ['ANALYSIS', [['dialogue', 'Dialogue', 'dialogue'], ['ai', 'AI & Providers'], ['export', 'Export']]],
 ];
 
 const count = (k) => {
@@ -14,12 +16,15 @@ const count = (k) => {
     case 'shots': return state.allShots.length;
     case 'scenes': return sem.scenesLoaded ? sem.scenes.length : null;
     case 'dialogue': return sem.linesLoaded ? sem.lines.length : null;
+    case 'prompts': return prod.promptsLoaded ? prod.prompts.length : null;
+    case 'media': return prod.takesLoaded ? prod.takes.length : null;
+    case 'cont': return prod.continuityLoaded ? (prod.continuity?.summary?.warnings ?? 0) : null;
     default: return sem.assetsLoaded ? assetCount(PAGE_TYPES[k]) : null;
   }
 };
 
 class VsSidebar extends VsElement {
-  init() { ['project', 'route', 'shots', 'sem:scenes', 'sem:assets', 'sem:dialogue', 'sem:proposals'].forEach((t) => this.sub(t, () => this.render())); }
+  init() { ['project', 'route', 'shots', 'sem:scenes', 'sem:assets', 'sem:dialogue', 'sem:proposals', 'prod:prompts', 'prod:takes', 'prod:continuity'].forEach((t) => this.sub(t, () => this.render())); }
   render() {
     if (!state.slug) { this.innerHTML = ''; return; }
     const slug = encodeURIComponent(state.slug);

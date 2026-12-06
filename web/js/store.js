@@ -56,20 +56,22 @@ export const thumbUrl = (shot) => (shot?.thumbnail_url ? `${shot.thumbnail_url}?
 export const frameUrl = (u, shot) => (u ? `${u}?v=${shot.revision}.${state.frameEpoch}` : null);
 
 // ---------------------------------------------------------------- routing (#/project/<slug>/<page>/<shot>)
-export const PAGES = ['overview', 'shots', 'sheets', 'scenes', 'characters', 'locations', 'props', 'vehicles', 'dialogue', 'prompts', 'generated', 'ai', 'export'];
+export const PAGES = ['overview', 'shots', 'sheets', 'scenes', 'characters', 'locations', 'props', 'vehicles', 'dialogue', 'production', 'prompts', 'generated', 'styles', 'continuity', 'storyboard', 'profiles', 'ai', 'export'];
+/** pages whose 4th hash segment is a shot id (the others use it for an entity / tab) */
+export const SHOT_PAGES = new Set(['shots', 'production']);
 
 export function parseHash(h = location.hash) {
   const parts = h.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   if (parts[0] === 'project' && parts[1]) {
     const page = PAGES.includes(parts[2]) ? parts[2] : 'overview';
     // 4th segment: a shot id on the shots page, an entity (scene / asset id, tab name) on the other pages
-    return { page, slug: parts[1], shotId: page === 'shots' ? parts[3] || null : null, entity: page === 'shots' ? null : parts[3] || null };
+    return { page, slug: parts[1], shotId: SHOT_PAGES.has(page) ? parts[3] || null : null, entity: SHOT_PAGES.has(page) ? null : parts[3] || null };
   }
   return { page: 'home', slug: null, shotId: null, entity: null };
 }
 export function buildHash({ page, slug, shotId, entity }) {
   if (!slug) return '#/';
-  const tail = page === 'shots' ? shotId : entity;
+  const tail = SHOT_PAGES.has(page) ? shotId : entity;
   return `#/project/${encodeURIComponent(slug)}/${page}${tail ? '/' + encodeURIComponent(tail) : ''}`;
 }
 /** Navigate to an entity (scene id, asset id, tab) on a page; replace=true avoids a history entry. */
@@ -96,6 +98,7 @@ export async function applyRoute() {
   if (r.page === 'home' || !r.slug) { if (state.slug) closeProject(); bus.emit('route', r); loadProjects(); return; }
   if (slugChanged) { state.route = r; bus.emit('route', r); await openProject(r.slug, r.shotId); return; }
   if (r.shotId && r.shotId !== state.selected && state.byId.has(r.shotId)) selectShot(r.shotId, { origin: 'route' });
+  else if (SHOT_PAGES.has(r.page) && !r.shotId && state.selected) syncHash();
   bus.emit('route', r);
 }
 

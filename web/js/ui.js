@@ -3,7 +3,8 @@ import { bus } from './store.js';
 /** In-page confirmation (never window.confirm). Resolves true/false. */
 export const confirmDialog = (opts) => new Promise((resolve) => bus.emit('confirm', { ...opts, resolve }));
 export const openLightbox = (items, index = 0) => bus.emit('lightbox', { items, index });
-export const pickFile = () => new Promise((resolve) => bus.emit('filebrowser', { resolve }));
+/** Server-side file browser. opts: { title, hint } (videos are listed; any path can be typed). */
+export const pickFile = (opts = {}) => new Promise((resolve) => bus.emit('filebrowser', { resolve, ...opts }));
 export const openRedetect = (range) => bus.emit('redetect', { range });
 export const showShortcuts = () => bus.emit('shortcuts');
 /**

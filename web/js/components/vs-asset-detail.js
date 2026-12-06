@@ -20,7 +20,7 @@ class VsAssetDetail extends VsElement {
     this.sub('sem:locations', () => this.load(true));
     this.sub('sem:proposals', () => this.load(true));
     this.sub('sem:scenes', () => this.paint());
-    this.listen(this, 'click', (e) => this.click(e));
+    this.listen(this, 'click', (e) => { const t = e.target.closest('[data-adtab]'); if (t) { this.tab = t.dataset.adtab; this.paint(); return; } this.click(e); });
     this.listen(this, 'change', (e) => { if (e.target.matches('.grp-sel')) { this.group = e.target.value; this.paint(); } });
     this.listen(this, 'keydown', (e) => { if (e.key === 'Escape' && !document.querySelector('vs-dialog:not([hidden]),vs-lightbox:not([hidden])')) this.close(); });
     this.load();
@@ -41,6 +41,13 @@ class VsAssetDetail extends VsElement {
     this.paint();
   }
   paint() {
+    this.paintBase();
+    const ad = this.querySelector('.ad'); if (!ad || !this.data) return;
+    const tab = this.tab || 'source', head = ad.querySelector('.ad-head');
+    head.insertAdjacentHTML('afterend', `<div class="ad-tabs" role="tablist"><button role="tab" class="${tab === 'source' ? 'on' : ''}" aria-selected="${tab === 'source'}" data-adtab="source">Source &amp; links</button><button role="tab" class="${tab === 'production' ? 'on' : ''}" aria-selected="${tab === 'production'}" data-adtab="production">Production</button></div>`);
+    if (tab === 'production') { for (const c of [...ad.children]) if (!c.matches('.ad-head,.ad-tabs')) c.remove(); ad.insertAdjacentHTML('beforeend', `<vs-canon-panel asset="${esc(this.id)}"></vs-canon-panel>`); }
+  }
+  paintBase() {
     const a = this.data, slug = encodeURIComponent(state.slug);
     if (this.error) { this.innerHTML = `<div class="ad"><div class="ad-head"><button class="btn btn-sm" data-a="close">Close</button></div><div class="err-box">${esc(this.error)}</div></div>`; return; }
     if (!a) { this.innerHTML = '<div class="ad"><div class="skeleton" style="height:160px"></div></div>'; return; }

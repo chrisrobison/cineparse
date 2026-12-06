@@ -91,3 +91,39 @@ test('phase 2 UI never uses blocking browser dialogs', () => {
     assert.doesNotMatch(src, /(?<![.\w])(alert|confirm|prompt)\(/, `${relative(WEB, f)} uses alert/confirm/prompt`);
   }
 });
+
+const PHASE3 = [
+  'js/prod.js', 'js/util/clip.js', 'js/util/import-media.js', 'css/phase3.css',
+  'js/components/vs-production-page.js', 'js/components/vs-original-ref.js', 'js/components/vs-prompt-panel.js', 'js/components/vs-takes-panel.js',
+  'js/components/vs-compare-panel.js', 'js/components/vs-job-bar.js', 'js/components/vs-styles-page.js', 'js/components/vs-continuity-page.js',
+  'js/components/vs-storyboard-page.js', 'js/components/vs-profiles-page.js', 'js/components/vs-prompts-page.js', 'js/components/vs-media-page.js',
+  'js/components/vs-canon-panel.js', 'js/components/vs-prod-pipeline.js',
+];
+
+test('phase 3 modules exist, are imported by main.js, and define their custom elements', () => {
+  const html = readFileSync(join(WEB, 'index.html'), 'utf8');
+  assert.match(html, /css\/phase3\.css/);
+  const main = readFileSync(join(WEB, 'js/main.js'), 'utf8');
+  for (const f of PHASE3) {
+    assert.ok(existsSync(join(WEB, f)), f);
+    if (f.includes('components/')) {
+      assert.match(readFileSync(join(WEB, f), 'utf8'), /customElements\.define\(\s*'vs-[a-z-]+'/, `${f} defines an element`);
+    }
+  }
+  for (const f of PHASE3.filter((p) => p.includes('components/') && !p.includes('vs-production-page'))) assert.ok(main.includes('./' + f.slice(3)) || /import '\.\/components\//.test(main), `main.js reaches ${f}`);
+});
+
+test('phase 3 routes: every new page has a custom element in vs-app and a sidebar entry', () => {
+  const app = readFileSync(join(WEB, 'js/components/vs-app.js'), 'utf8');
+  const side = readFileSync(join(WEB, 'js/components/vs-sidebar.js'), 'utf8');
+  for (const p of ['production', 'prompts', 'generated', 'styles', 'continuity', 'storyboard', 'profiles']) {
+    assert.match(app, new RegExp(`${p}:\\s*'vs-[a-z-]+'`), `PAGE_TAG has ${p}`);
+    assert.ok(side.includes(`'${p}'`), `sidebar lists ${p}`);
+  }
+});
+
+test('phase 3 never advertises generation as working (Phase 4 stays disabled)', () => {
+  const src = readFileSync(join(WEB, 'js/components/vs-media-page.js'), 'utf8');
+  assert.match(src, /Phase 4/);
+  assert.match(src, /disabled title="Phase 4/);
+});

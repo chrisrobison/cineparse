@@ -91,7 +91,7 @@ export function compareView(project, shotId, takeIds) {
   let takes = project.db.all('SELECT * FROM takes WHERE shot_id=? ORDER BY kind, take_no', shotId).map((t) => takeView(project, t));
   if (takeIds?.length) takes = takes.filter((t) => takeIds.includes(t.id));
   const prompts = project.db.all(`SELECT id,kind,version,status FROM prompts WHERE target_type='shot' AND target_id=? AND active=1`, shotId);
-  return { shot_id: shotId, original: { source_id: source.id, start: shot.start, end: shot.end, duration: shot.duration, aspect: source.dar ?? source.width / source.height, frames, clip_url: `/media/${project.slug}/${source.rel_path ?? ''}`, clip_note: 'the source video; play from start to end (media-fragment: #t=start,end)' },
+  return { shot_id: shotId, original: { source_id: source.id, start: shot.start, end: shot.end, duration: shot.duration, aspect: source.dar ?? source.width / source.height, frames, clip_url: `/media/${project.slug}/video/${source.id}`, clip_note: 'the source video; play from start to end (media-fragment: #t=start,end)' },
     takes, prompts, render: { endpoint: `/api/projects/${project.slug}/compare/render`, job: 'comparison_render' } };
 }
 
