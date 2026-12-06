@@ -4,6 +4,8 @@
 import { badRequest, notFound } from '../util/errors.js';
 import { round6 } from '../util/time.js';
 import { j, unj } from '../db/db.js';
+import { readProfile, listOpenArtProfiles } from '../providers/openart-cache.js';
+import { isOpenArtProfileId } from '../providers/openart-profiles.js';
 
 export const COMPONENTS = ['style', 'location', 'characters', 'wardrobe', 'composition', 'action', 'camera_movement', 'lighting', 'continuity'];
 /** pseudo component appended to the text when the profile has no negative-prompt field */
@@ -88,10 +90,11 @@ export function validateProfile(p, { id } = {}) {
 export function customProfiles(project) { return project.config('production').profiles ?? {}; }
 export function listProfiles(project) {
   const custom = Object.entries(customProfiles(project)).map(([id, p]) => ({ ...p, id, builtin: false }));
-  return [...BUILTIN_PROFILES.map((p) => structuredClone(p)), ...custom];
+  return [...BUILTIN_PROFILES.map((p) => structuredClone(p)), ...custom, ...listOpenArtProfiles(project)];
 }
 export function getProfile(project, id) {
   if (BUILTIN.has(id)) return structuredClone(BUILTIN.get(id));
+  if (isOpenArtProfileId(id)) { const p = readProfile(project, id); if (p) return p; throw notFound(`Generator profile "${id}" (not in the OpenArt profile cache: run "video-studio openart profiles refresh --model <model>" or POST /api/projects/:p/openart/profiles/refresh)`); }
   const c = customProfiles(project)[id];
   if (!c) throw notFound(`Generator profile "${id}" (known: ${listProfiles(project).map((p) => p.id).join(', ')})`);
   return { ...c, id, builtin: false };
@@ -134,7 +137,7 @@ function orphanPrompts(project, profileId) {
   }
   return [...ids];
 }
-export function profileExists(project, id) { return BUILTIN.has(id) || !!customProfiles(project)[id]; }
+export function profileExists(project, id) { return BUILTIN.has(id) || !!customProfiles(project)[id] || !!readProfile(project, id); }
 
 // ---------------------------------------------------------------- aspect / duration
 const ratioOf = (s) => { const m = ASPECT_RE.exec(s); return Number(m[1]) / Number(m[2]); };

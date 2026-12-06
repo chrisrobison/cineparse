@@ -119,6 +119,54 @@ export const DEFAULT_CONFIG = {
   storyboard: { panels_per_page: 6, aspect: '4:3', include_prompts: true, include_dialogue: true, prompt_kind: 'shot_keyframe', prompt_excerpt_chars: 240, page: 'letter', orientation: 'landscape', title: null },
   media: { thumb_width: 480, proxy: 'auto', proxy_height: 480, crf: 24, preset: 'veryfast' },
   render: { height: 360, fps: 24, label: true, audio: 'original', fit: 'none', crf: 22, preset: 'veryfast', gap: 8 },
+  // ---- Phase 4. Generation (OpenArt through the claude CLI shim): NO secrets here; spend is gated by estimate -> confirm and by max_credits.
+  generation: {
+    provider: 'openart',
+    project_id: 'G7JK0aUdAVirXMkG0jpS',     // OpenArt project the creations land in (the user's "Personal Project"); folder_id null = Uncategorized
+    folder_id: null,
+    // default model + mode per prompt kind (editable; validated against the live catalog at estimate time, never assumed to exist)
+    models: {
+      shot_keyframe: { model: 'byte-plus-seedream-5-5', mode: 'text2image' }, character_reference_image: { model: 'byte-plus-seedream-5-5', mode: 'text2image' },
+      character_turnaround_sheet: { model: 'byte-plus-seedream-5-5', mode: 'text2image' }, location_establishing_image: { model: 'byte-plus-seedream-5-5', mode: 'text2image' },
+      image_to_video: { model: 'vivix-w1', mode: 'image2video' }, text_to_video: { model: 'vivix-w1', mode: 'text2video' },
+      camera_movement: { model: 'vivix-w1', mode: 'image2video' }, character_performance: { model: 'vivix-w1', mode: 'image2video' },
+    },
+    claude_command: null,                   // path of the claude executable (null = auto-detect)
+    claude_model: 'haiku',                  // model of the tool-call shim (it only forwards a tool call)
+    shim_timeout_ms: 180000,
+    max_credits: null,                      // per-project cap on estimated/charged credits (null = none); a global cap lives in the user providers file (limits.max_credits)
+    warn_fractions: [0.5, 0.8, 0.95],       // credits.warning events when the committed share of the cap passes these
+    concurrency: 2,                         // simultaneous submits/jobs (also limited by the plan's parallel limit)
+    poll_seconds: 8,                        // minimum spacing between status checks (one claude call checks all running jobs)
+    poll_timeout_minutes: 45,               // a job still running after this is marked unknown (reconcile later)
+    estimate_ttl_minutes: 15,
+    catalog_ttl_hours: 24,
+    start_frame: 'keyframe',                // image-to-video start frame: keyframe (chosen keyframe take) | source_frame (frame of the original shot) | previous_last_frame
+    resolution: null,                       // preferred resolution label when the form offers it (null = form default)
+    seed: null,
+    max_variants: 4,
+    verify: true,                           // compare what OpenArt recorded (creation_find input) with what was sent; mismatches are flagged on the job as drift
+    block_retry_seconds: 30,                // a job blocked by a parallel/rate limit is retried after this long
+    upload: { max_bytes: 20971520 },
+    download: { max_bytes: 1073741824, allow_hosts: ['cdn.openart.ai', '*.openart.ai'], timeout_ms: 300000 },
+  },
+  validate: {
+    sample_frames: 5, min_duration_ratio: 0.5, max_duration_ratio: 2.5, aspect_tolerance: 0.03,
+    frozen: { min_seconds: 0.8, max_diff: 0.0015 }, black: { luma: 16, min_seconds: 0.3 }, scene_cut: { threshold: 25 },
+    ai: 'auto',                             // 'auto' = use image_analysis when selected | 'off'
+    ai_checks: ['identity', 'wardrobe', 'location', 'framing', 'camera_movement'], max_image_edge: 768,
+    pass_score: 0.75, warn_score: 0.5, expected_output_tokens: 600,
+  },
+  assemble: {
+    source: 'chosen',                       // chosen take, then fallback order below
+    fallback: ['approved', 'best_rated'], missing: 'original',   // original | skip | placeholder
+    fit: 'hold', width: null, height: null, fps: 24, codec: 'libx264', crf: 20, preset: 'veryfast',
+    transitions: 'source',                  // source (map transition_in/out of the shots) | cut
+    dissolve_seconds: 0.5, fade_seconds: 0.6,
+    audio: { mode: 'original', loudnorm: true, i: -16, tp: -1.5, lra: 11, fade_ms: 15, duck_db: -14, take_gain_db: 0 },
+    drift_tolerance: 0.05, name: null,
+  },
+  batch: { concurrency: 1, stages: ['probe', 'detect', 'frames', 'contact_sheets'], mode: 'project_per_source', retries: 0 },
   assembly: { width: null, height: null, fps: 24, fit: 'hold', audio: 'none', missing: 'skip', crf: 20, preset: 'veryfast', watermark: true },
 };
 

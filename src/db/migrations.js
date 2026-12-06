@@ -398,6 +398,55 @@ ALTER TABLE media ADD COLUMN prompt_id TEXT;
 ALTER TABLE media ADD COLUMN prompt_version INTEGER;
 `,
   },
+  {
+    version: 7,
+    name: 'phase4_generation_validation_assembly',
+    sql: `
+-- OpenArt generation jobs. status: draft | estimated | confirmed | submitted | running | succeeded | failed | cancelled | unknown.
+-- 'confirmed' + blocked (parallel_limit | insufficient_credits | rate_limited | credit_cap | price_changed | spend_cap) = waiting, resumable.
+-- 'unknown' = a submit whose outcome is not known (possibly charged): reconciled through the creation list, never resubmitted blindly.
+CREATE TABLE generation_jobs (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('image','video')),
+  shot_id TEXT, asset_id TEXT, prompt_id TEXT, prompt_version INTEGER, prompt_kind TEXT, profile_id TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'openart', model TEXT NOT NULL, mode TEXT NOT NULL,
+  params TEXT NOT NULL, prompt_text TEXT, refs TEXT, plan TEXT, openart_project_id TEXT, folder_id TEXT,
+  estimate_id TEXT, batch_id TEXT, status TEXT NOT NULL, blocked TEXT, blocked_at TEXT,
+  credits_est INTEGER, credits_actual INTEGER, credits_approximate INTEGER NOT NULL DEFAULT 1, balance_before INTEGER, balance_after INTEGER,
+  creation_id TEXT, resource_ids TEXT, outputs TEXT, take_ids TEXT, seed TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, error_code TEXT, drift TEXT, notes TEXT, raw TEXT,
+  submit_started_at TEXT, submitted_at TEXT, finished_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_genjobs_status ON generation_jobs(status);
+CREATE INDEX idx_genjobs_shot ON generation_jobs(shot_id);
+CREATE INDEX idx_genjobs_estimate ON generation_jobs(estimate_id);
+-- an estimate is the price confirmation: submit needs its id; it expires and is single use
+CREATE TABLE generation_estimates (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, job_ids TEXT NOT NULL, items TEXT NOT NULL, credits_total INTEGER NOT NULL, balance INTEGER, cap TEXT,
+  status TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+);
+CREATE TABLE credit_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, job_id TEXT, kind TEXT NOT NULL, credits INTEGER NOT NULL,
+  balance_before INTEGER, balance_after INTEGER, approximate INTEGER NOT NULL DEFAULT 1, note TEXT
+);
+-- reference images already uploaded to OpenArt (content hash + OpenArt project) so they are uploaded once
+CREATE TABLE openart_refs (hash TEXT NOT NULL, project_id TEXT NOT NULL, reference TEXT NOT NULL, uploaded_at TEXT NOT NULL, PRIMARY KEY (hash, project_id));
+-- continuity validation per take; (take_id, cache_key) is the cache identity, override = the user's accept/reject
+CREATE TABLE take_validations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, take_id TEXT NOT NULL, cache_key TEXT NOT NULL, status TEXT NOT NULL, score REAL,
+  summary TEXT, checks TEXT NOT NULL, versions TEXT, override TEXT, override_note TEXT, overridden_at TEXT, created_at TEXT NOT NULL,
+  UNIQUE (take_id, cache_key)
+);
+CREATE INDEX idx_validations_take ON take_validations(take_id);
+CREATE TABLE assembly_runs (
+  id TEXT PRIMARY KEY, status TEXT NOT NULL, scope TEXT, options TEXT, report TEXT, output_rel TEXT, duration REAL, cache_key TEXT, created_at TEXT NOT NULL
+);
+-- series bible links: a stable id (shared between episodes) to the local asset, with the snapshot imported last (manual edits are detected against it)
+CREATE TABLE series_links (
+  stable_id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL, bible_hash TEXT, snapshot TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_series_asset ON series_links(asset_id);
+`,
+  },
 ];
 
 export function migrate(db) {

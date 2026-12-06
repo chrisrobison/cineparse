@@ -1,6 +1,7 @@
 // Prompt assembly, versioning, stickiness, staleness, history/diff/restore, batch generation and export.
 // Assembly is DETERMINISTIC from stored components + style + generator profile. A user edit or approval is never overwritten by regeneration:
 // a changed machine version is stored beside it (needs_review) and the active (user/approved) version turns stale.
+import { listOpenArtProfiles } from '../providers/openart-cache.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { j, unj } from '../db/db.js';
@@ -168,7 +169,7 @@ export function listPrompts(project, q = {}) {
   if (q.needs_review != null) w.push(`(SELECT COUNT(*) FROM prompts x WHERE x.id=p.id AND x.needs_review=1)${String(q.needs_review) === 'true' ? '>0' : '=0'}`);
   let rows = project.db.all(`SELECT p.* FROM prompts p ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY p.target_type DESC, p.target_id, p.kind`, ...a);
   if (q.shotIds) { const set = new Set(q.shotIds); rows = rows.filter((r) => r.target_type === 'asset' || set.has(r.target_id)); if (q.shots_only) rows = rows.filter((r) => r.target_type === 'shot'); }
-  const profiles = new Set([...BUILTIN_PROFILES.map((x) => x.id), ...Object.keys(customProfiles(project))]);
+  const profiles = new Set([...BUILTIN_PROFILES.map((x) => x.id), ...Object.keys(customProfiles(project)), ...listOpenArtProfiles(project).map((x) => x.id)]);
   if (q.orphaned != null) rows = rows.filter((r) => !profiles.has(r.profile_id) === (String(q.orphaned) === 'true'));
   const total = rows.length;
   const limit = Math.min(Number(q.limit) || 1000, 5000), offset = Number(q.offset) || 0;
