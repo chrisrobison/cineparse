@@ -719,7 +719,7 @@ Convenience: `POST /generate/image` and `POST /generate/video` take one `JobSpec
   "status": "draft|estimated|confirmed|submitted|running|succeeded|failed|cancelled|unknown",
   "blocked": null, "shot_id": "S0001", "asset_id": null, "prompt_id": "P0007", "prompt_version": 2, "prompt_kind": "text_to_video", "profile_id": "openart:vivix-w1:text2video",
   "provider": "openart", "model": "vivix-w1", "mode": "text2video", "params": { }, "prompt_text": "...", "refs": [ ], "plan": { "warnings": [ ], "count": 1 },
-  "openart_project_id": "G7JK0aUdAVirXMkG0jpS", "folder_id": null, "estimate_id": "est_...", "batch_id": null,
+  "openart_project_id": "proj_example", "folder_id": null, "estimate_id": "est_...", "batch_id": null,
   "credits_est": 25, "credits_actual": 25, "credits_approximate": false, "balance_before": 4647, "balance_after": 4622,
   "creation_id": "<OpenArt historyId>", "outputs": [ { "resource_id": "...", "url": "https://cdn.openart.ai/...", "media_id": "M0012", "duplicate": false, "bytes": 2700000 } ],
   "take_ids": ["T0004"], "seed": null, "attempts": 1, "error": null, "error_code": null,
@@ -763,7 +763,7 @@ All carry `source: "generation"`.
 Registered stage (`POST /pipeline/run {stages:["generate"]}` or CLI `run`) with `extra.generate = { confirm_estimate_id }` or `{ resume: true }`. Without a confirmed estimate it **fails** (it can never spend by itself). Config key `generation`.
 
 ### Settings: `config.generation`
-`provider "openart"`, `project_id` (default `G7JK0aUdAVirXMkG0jpS`), `folder_id` (null = Uncategorized), `models` `{ <prompt kind>: { model, mode } }` (defaults: keyframes/reference images `byte-plus-seedream-5-5:text2image`, videos `vivix-w1:image2video|text2video`; checked against the live catalog at estimate time), `claude_command` (null = auto-detect `claude`), `claude_model` (`haiku`), `shim_timeout_ms`, `max_credits` (null), `warn_fractions` `[0.5,0.8,0.95]`, `concurrency` 2, `poll_seconds` 8, `poll_timeout_minutes` 45, `estimate_ttl_minutes` 15, `catalog_ttl_hours` 24, `start_frame` `keyframe`, `resolution`, `seed`, `max_variants` 4, `verify` true, `block_retry_seconds` 30, `upload.max_bytes` (20 MiB), `download.{max_bytes, allow_hosts, timeout_ms}`. No secrets live here. Provider record (optional, `PUT /api/providers/openart` with `{ type:"openart", claude_model?, command?, timeout_ms? }`): no base_url or key is accepted. Also reserved for later steps: `validate`, `assemble`, `batch`.
+`provider "openart"`, `project_id` (default null = your OpenArt default project), `folder_id` (null = Uncategorized), `models` `{ <prompt kind>: { model, mode } }` (defaults: keyframes/reference images `byte-plus-seedream-5-5:text2image`, videos `vivix-w1:image2video|text2video`; checked against the live catalog at estimate time), `claude_command` (null = auto-detect `claude`), `claude_model` (`haiku`), `shim_timeout_ms`, `max_credits` (null), `warn_fractions` `[0.5,0.8,0.95]`, `concurrency` 2, `poll_seconds` 8, `poll_timeout_minutes` 45, `estimate_ttl_minutes` 15, `catalog_ttl_hours` 24, `start_frame` `keyframe`, `resolution`, `seed`, `max_variants` 4, `verify` true, `block_retry_seconds` 30, `upload.max_bytes` (20 MiB), `download.{max_bytes, allow_hosts, timeout_ms}`. No secrets live here. Provider record (optional, `PUT /api/providers/openart` with `{ type:"openart", claude_model?, command?, timeout_ms? }`): no base_url or key is accepted. Also reserved for later steps: `validate`, `assemble`, `batch`.
 
 ### CLI
 ```

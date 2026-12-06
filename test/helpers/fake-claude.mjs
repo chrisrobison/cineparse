@@ -71,7 +71,7 @@ const generate = (kind) => (s, i) => {
   const n = ++s.counters.gen;
   const historyId = `H${String(n).padStart(4, '0')}`;
   const seq = s.behavior?.sequence ?? ['PENDING', 'RUNNING', 'COMPLETED'];
-  s.creations[historyId] = { historyId, kind, model: i.model, mode: i.mode, projectId: i.projectId ?? 'G7JK0aUdAVirXMkG0jpS', input: i.params, count: p.n, sequence: seq, status: 'PENDING', created_at: Date.now(), file_variant: n % 3, ...(b === 'fail_job' ? { sequence: ['RUNNING', 'FAILED'], error: 'moderation: blocked' } : {}), ...(b === 'drift_recorded' ? { recorded_prompt: `${i.params.prompt} (enhanced by provider)` } : {}) };
+  s.creations[historyId] = { historyId, kind, model: i.model, mode: i.mode, projectId: i.projectId ?? 'proj_default_example', input: i.params, count: p.n, sequence: seq, status: 'PENDING', created_at: Date.now(), file_variant: n % 3, ...(b === 'fail_job' ? { sequence: ['RUNNING', 'FAILED'], error: 'moderation: blocked' } : {}), ...(b === 'drift_recorded' ? { recorded_prompt: `${i.params.prompt} (enhanced by provider)` } : {}) };
   s.balance -= total;
   s.submits.push({ historyId, ...i, credits: total });
   if (b === 'no_result') return { __drop: true };       // charged and created, but the tool result never reaches the app

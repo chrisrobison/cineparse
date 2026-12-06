@@ -122,7 +122,7 @@ export const DEFAULT_CONFIG = {
   // ---- Phase 4. Generation (OpenArt through the claude CLI shim): NO secrets here; spend is gated by estimate -> confirm and by max_credits.
   generation: {
     provider: 'openart',
-    project_id: 'G7JK0aUdAVirXMkG0jpS',     // OpenArt project the creations land in (the user's "Personal Project"); folder_id null = Uncategorized
+    project_id: null,     // OpenArt project id for creations; null = your OpenArt default project. folder_id null = Uncategorized
     folder_id: null,
     // default model + mode per prompt kind (editable; validated against the live catalog at estimate time, never assumed to exist)
     models: {

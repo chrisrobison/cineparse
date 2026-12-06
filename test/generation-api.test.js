@@ -48,7 +48,7 @@ test('config validation: generation keys are checked, secrets are not accepted a
   assert.throws(() => validateSettings({ generation: { api_key: 'x' } }), /unknown key/);
   assert.throws(() => validateSettings({ generation: { download: { allow_hosts: ['http://x'] } } }), /allow_hosts/);
   assert.throws(() => validateSettings({ generation: { models: { image_to_video: { model: 'a b' } } } }), /models/);
-  validateSettings({ generation: { max_credits: 100, project_id: 'npPMpcQQPdszkyZQTfX5' } });
+  validateSettings({ generation: { max_credits: 100, project_id: 'proj_other_example' } });
 });
 
 test('provider type openart: no key/base_url, generation capabilities only, global max_credits', () => {
