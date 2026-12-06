@@ -77,7 +77,7 @@ test('quote scales with duration/count, several quotes in ONE claude call; creat
   const q = await client.quote([{ model: 'vivix-w1', mode: 'text2video', params: { prompt: 'a', duration: 10 } }, { model: 'vivix-w1', mode: 'text2video', params: { prompt: 'b', duration: 5, videoCount: 2 } }, { model: 'nope', mode: 'x', params: {} }]);
   assert.equal(fake.read().argv_log.length, before + 1);
   assert.equal(q[0].credits, 50); assert.equal(q[1].credits, 50); assert.ok(q[2].error);
-  const g = await client.generate({ kind: 'video', model: 'vivix-w1', mode: 'text2video', params: { prompt: 'poll me', duration: 5 }, projectId: 'G7JK0aUdAVirXMkG0jpS' });
+  const g = await client.generate({ kind: 'video', model: 'vivix-w1', mode: 'text2video', params: { prompt: 'poll me', duration: 5 }, projectId: 'proj_default_example' });
   assert.equal(g.status, 'PENDING'); assert.ok(g.tool_input_verified);
   const seen = [];
   for (let i = 0; i < 3; i++) seen.push((await client.creations([g.history_id]))[0]);
@@ -121,7 +121,7 @@ test('claude failures: rate limit, auth, connector not connected', async () => {
 
 test('upload: sign -> PUT by the app -> metadata; limits enforced', async () => {
   const buf = Buffer.from('89504e470d0a1a0a', 'hex');
-  const r = await client.uploadReference({ buffer: buf, filename: 'f.png', mime: 'image/png', projectId: 'G7JK0aUdAVirXMkG0jpS' });
+  const r = await client.uploadReference({ buffer: buf, filename: 'f.png', mime: 'image/png', projectId: 'proj_default_example' });
   assert.equal(r.reference.type, 'image'); assert.match(r.reference.id, /^UP/);
   assert.deepEqual(Object.keys(r.reference).sort(), ['id', 'label', 'type', 'url']);
   assert.equal(fake.puts.at(-1).bytes, buf.length);
