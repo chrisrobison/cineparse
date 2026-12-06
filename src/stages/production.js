@@ -11,6 +11,7 @@ import { buildStoryboard } from '../production/storyboard.js';
 import { renderComparison, renderAssembly } from '../production/render.js';
 import { KIND_NAMES } from '../production/components.js';
 import { filterFrom } from '../util/selection.js';
+import { runAssembly } from '../production/assemble.js';
 import { confirmEstimate, runGeneration, resumeGeneration, getJob } from '../production/generation.js';
 
 export const prompts_generate = {
@@ -88,5 +89,13 @@ export const generate = {
     return { estimate_id: c.estimate_id, credits_confirmed: c.credits_total, ...r, jobs: jobIds.map((id) => { const j = getJob(project, id); return { id: j.id, status: j.status, take_ids: j.take_ids, credits_actual: j.credits_actual }; }) };
   },
 };
-export const PRODUCTION_STAGE_DEFS = [prompts_generate, adaptations_generate, prompts_polish, storyboard, comparison_render, assembly_preview, generate];
+/** Phase 4 automatic assembly (free, deterministic): chosen takes -> mp4 with audio sync, report, drift verification. Progress + cancel like any stage. */
+export const assemble = {
+  name: 'assemble', version: 1, deps: [], scope: 'project', configKey: 'assemble', units: true,
+  async run({ project, signal, progress, extra }) {
+    const r = await runAssembly(project, extra ?? {}, { signal, progress });
+    return { run_id: r.id, rel: r.output_rel, duration: r.duration, sync_ok: r.sync_ok, sync: r.report?.sync ?? null, counts: r.report?.counts ?? null, cached: !!r.cached, noop: !!r.cached };
+  },
+};
+export const PRODUCTION_STAGE_DEFS = [prompts_generate, adaptations_generate, prompts_polish, storyboard, comparison_render, assembly_preview, generate, assemble];
 void filterFrom;

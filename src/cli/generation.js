@@ -3,6 +3,8 @@
 import * as G from '../production/generation.js';
 import { clientFor } from '../production/generation.js';
 import * as V from '../production/validation.js';
+import * as A from '../production/assemble.js';
+import { runStages } from '../pipeline.js';
 import { num } from './args.js';
 
 export const GENERATION_COMMANDS = new Set(['generate', 'openart', 'validate']);
@@ -119,5 +121,33 @@ export async function runGenerationCli(cmd, args, f, { getProject, makeUi, signa
     case 'resolve': { json({ job: await G.resolveJob(p, need(a, 'generate resolve <job> --action adopt|abandon|resubmit [--history id]'), { action: f.action ?? b, history_id: f.history }) }); return 0; }
     case 'credits': { const v = G.creditsView(p); if (f.json) json(v); else { const c = v.cap; console.log(`committed ${c.committed}${c.project_cap != null ? ` / project cap ${c.project_cap}` : ''}${c.global_cap != null ? ` / global cap ${c.global_cap} (used ${c.global_committed})` : ''}`); table(v.by_status, ['status', 'jobs', 'credits']); } return 0; }
     default: throw new Error('usage: generate estimate|image|video|submit <estimate_id>|status [job]|list|cancel <job|est>|resume|reconcile|fetch <job>|resolve <job>|credits');
+  }
+}
+
+/** `assemble run|plan|report|diff|export`; returns null for other subcommands (preview stays in production.js) */
+export async function runAssembleCli(args, f, { getProject, makeUi, signal }) {
+  const [sub, a] = args;
+  if (!['run', 'plan', 'report', 'diff', 'export', 'runs'].includes(sub)) return null;
+  const json = (o) => console.log(JSON.stringify(o, null, 2));
+  const p = getProject();
+  const o = { shots: f.shots, range: f.range, scene_id: f.scene, fit: f.fit, audio_mode: f['audio-mode'], loudnorm: f['no-loudnorm'] ? false : undefined, missing: f.missing, transitions: f.transitions, fps: f.fps ? num(f.fps, 'fps') : undefined, width: f.width ? num(f.width, 'width') : undefined, height: f.height ? num(f.height, 'height') : undefined, crf: f.crf ? num(f.crf, 'crf') : undefined, name: f.name, force: f.force === true };
+  const line = (s) => `${s.shot_id.padEnd(14)} ${String(s.use).padEnd(13)} ${String(s.planned_start ?? s.assembled_start ?? '').padEnd(8)} ${String(s.duration ?? s.assembled_duration ?? '').padEnd(8)} ${(s.notes ?? [])[0] ?? s.status ?? ''}`;
+  switch (sub) {
+    case 'plan': { const pl = A.planAssembly(p, o); if (f.json) json({ total: pl.total, timeline: pl.timeline, chapters: pl.chapters }); else { console.log(`shot           use           start    duration note`); for (const s of pl.timeline) console.log(line(s)); console.log(`total ${pl.total}s, ${pl.width}x${pl.height}`); } return 0; }
+    case 'run': {
+      const ui = makeUi(p);
+      try {
+        const res = await runStages(p, ['assemble'], { signal, extra: { assemble: o }, force: o.force ? ['assemble'] : false });
+        const r = res.find((x) => x.stage === 'assemble'); if (r?.status === 'failed') throw new Error(r.error);
+      } finally { ui.stop(); }
+      const run = A.getRun(p, 'latest');
+      if (f.json) json(run); else { console.log(`${run.id}: ${run.output_rel} (${run.duration}s) sync ${run.sync_ok ? 'OK' : 'WARNINGS'}`); for (const w of run.report.sync.warnings) console.log(`  warning: ${w}`); }
+      return 0;
+    }
+    case 'runs': { const l = A.listRuns(p); if (f.json) json(l); else for (const r of l) console.log(`${r.id}  ${r.status}  ${r.output_rel ?? '-'}  ${r.duration ?? ''}`); return 0; }
+    case 'report': { const run = A.getRun(p, a ?? 'latest'); if (f.json) json(run.report); else { const s = run.report.sync; console.log(`${run.id} ${run.output_rel}\nvideo ${s.video_duration}s audio ${s.audio_duration}s planned ${s.planned_total}s drift ${s.total_drift}s max segment drift ${s.max_segment_drift}s => ${s.ok ? 'OK' : 'WARNINGS'}`); for (const w of s.warnings) console.log(`  warning: ${w}`); for (const sh of run.report.shots) console.log(line({ ...sh, planned_start: sh.actual_start })); } return 0; }
+    case 'diff': { const d = A.diffRun(p, a ?? 'latest'); if (f.json) json(d); else { console.log(`run ${d.run_id}: original ${d.original_total}s, assembled ${d.assembled_total}s (delta ${d.total_delta}s); match ${d.counts.match}, changed ${d.counts.changed}, missing ${d.counts.missing}`); for (const s of d.shots.filter((x) => x.status !== 'match')) console.log(`  ${s.shot_id} ${s.status} duration ${s.duration_delta >= 0 ? '+' : ''}${s.duration_delta}s shift ${s.start_shift ?? '-'}s`); } return 0; }
+    case 'export': { const r = A.exportAssembly(p, f.format ?? 'otio', { run_id: f.run ?? 'latest', out: f.out }); console.log(`${r.format}: ${r.path}`); return 0; }
+    default: return null;
   }
 }

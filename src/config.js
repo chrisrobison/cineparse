@@ -160,7 +160,7 @@ export const DEFAULT_CONFIG = {
   assemble: {
     source: 'chosen',                       // chosen take, then fallback order below
     fallback: ['approved', 'best_rated'], missing: 'original',   // original | skip | placeholder
-    fit: 'hold', width: null, height: null, fps: 24, codec: 'libx264', crf: 20, preset: 'veryfast',
+    fit: 'hold', aspect_fit: 'pad', width: null, height: null, fps: 24, codec: 'libx264', crf: 20, preset: 'veryfast', chapters: true,
     transitions: 'source',                  // source (map transition_in/out of the shots) | cut
     dissolve_seconds: 0.5, fade_seconds: 0.6,
     audio: { mode: 'original', loudnorm: true, i: -16, tp: -1.5, lra: 11, fade_ms: 15, duck_db: -14, take_gain_db: 0 },
@@ -321,6 +321,8 @@ export function validateSettings(patch) {
   if (asc) {
     if (asc.fit != null && !['hold', 'trim', 'speed', 'natural'].includes(asc.fit)) throw badRequest('assemble.fit must be hold|trim|speed|natural');
     if (asc.missing != null && !['skip', 'original', 'placeholder'].includes(asc.missing)) throw badRequest('assemble.missing must be skip|original|placeholder');
+    if (asc.aspect_fit != null && !['pad', 'crop'].includes(asc.aspect_fit)) throw badRequest('assemble.aspect_fit must be pad|crop');
+    if (asc.codec != null && !['libx264', 'libx265'].includes(asc.codec)) throw badRequest('assemble.codec must be libx264|libx265');
     if (asc.transitions != null && !['source', 'cut'].includes(asc.transitions)) throw badRequest('assemble.transitions must be source|cut');
     if (asc.audio?.mode != null && !['original', 'take', 'mix', 'silent'].includes(asc.audio.mode)) throw badRequest('assemble.audio.mode must be original|take|mix|silent');
   }

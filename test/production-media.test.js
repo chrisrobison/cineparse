@@ -256,7 +256,7 @@ test('exports: prompts batch (JSON, CSV, per-kind txt, copy files, ref paths), s
 });
 test('API: capabilities, styles/profiles CRUD, prompts endpoints (list/edit/approve/history/diff/restore/stale), polish not configured, production status', async () => {
   const c = (await api('GET', '/api/capabilities')).json;
-  assert.deepEqual(c.production_stages, ['prompts_generate', 'adaptations_generate', 'prompts_polish', 'storyboard', 'comparison_render', 'assembly_preview', 'generate']);
+  assert.deepEqual(c.production_stages, ['prompts_generate', 'adaptations_generate', 'prompts_polish', 'storyboard', 'comparison_render', 'assembly_preview', 'generate', 'assemble']);
   assert.deepEqual(c.ai_stages, ['analyze', 'transcribe', 'assets_discover', 'locations_consolidate', 'scenes_identify']);
   assert.equal(c.generation.implemented, true); assert.equal(c.prompt_kinds.length, 8);
   assert.equal((await api('POST', `${P()}/styles`, { name: 'Mine', from: 'anime', fields: { additions: 'x' } })).status, 201);
