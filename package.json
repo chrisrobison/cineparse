@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Video Analysis & Production Breakdown Studio - Phase 1 (deterministic foundation, no AI)",
   "type": "module",
+  "license": "MIT",
   "private": true,
   "bin": {
     "video-studio": "bin/video-studio"

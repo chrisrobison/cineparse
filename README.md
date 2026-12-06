@@ -4,7 +4,7 @@ Video analysis and production breakdown studio. Decompose any video into shots, 
 
 - **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
 - **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
-- **Phase 3 (production tools, backend):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step.
+- **Phase 3 (production tools):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step. The Production view shows each shot's original beside its prompts and imported takes.
 - **Phase 4 (not yet built):** image/video generation (`generate image|video` prints "Phase 4, not implemented"; generate elsewhere and import with `media import`).
 
 The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
@@ -12,6 +12,7 @@ The app is fully usable with no AI provider configured. Zero npm dependencies. T
 Requirements: Node >= 22.13 (uses built-in `node:sqlite`), `ffmpeg` and `ffprobe` (>= 6, tested with 9.0.1) on `PATH` (override with `FFMPEG_PATH` / `FFPROBE_PATH`). Contact sheet labels use ffmpeg's `drawtext` + a system font; without them HTML sheets are generated instead (see `GET /api/capabilities`).
 
 ```
+git clone https://github.com/chrisrobison/cineparse && cd cineparse   # no npm install needed
 npm test                      # node:test, generates synthetic videos with ffmpeg (about 30 s)
 bin/video-studio help
 ```
@@ -60,13 +61,16 @@ Plain `run` stays deterministic. AI stages without a provider print "skipped - p
 2. **Overview**: source metadata (resolution, fps, VFR, codecs, duration), shot statistics, Run pipeline / Detect / Extract / Contact sheets / Audio / Proxy / Retry, live per-stage progress (SSE) with cancel and errors, stage-run and job history (cached vs ran), settings form (`/config`), capabilities and the Export panel (json, csv, otio, ffmpeg, html, bundle).
 3. **Shots**: *Player* (video, transport, neighbouring-shot strip) or *Browser* (grid/list, text + field filters, sorting, multi-select, bulk review status, virtualised). The inspector (right) edits review status, notes and tags and offers split / merge / remove boundary / re-extract / re-detect range. The Canvas timeline (bottom) supports zoom, pan, scrub, range selection, boundary dragging and a context menu.
 4. **Contact sheets**: overall and per-shot sheets with paging, zoom and regenerate.
-5. Scenes, Characters, Locations, Props, Vehicles, Dialogue (Phase 2) and Prompts, Generated media (Phase 3) are labelled empty states; no mock data is ever shown. "Generate production prompt" is disabled ("requires an AI provider (Phase 3)").
+5. **Phase 2 pages** (real data once analysis has run; otherwise empty states with a call to action): AI settings (providers, per-capability selection, caps, cost estimates), Scenes, Characters / Locations / Props / Vehicles (with merge proposals, auto-merge review and audit history), Dialogue.
+6. **Phase 3 pages**: Production (per-shot original, prompt components with observed/inferred/adapted badges, versions and diffs, takes, side-by-side compare), Prompts (batch tools), Styles, Cast & Sets (locked attributes, adaptations, references), Continuity, Storyboard (HTML + PDF), Profiles, Generated media. Phase 4 actions (real generation) are disabled and labelled.
 
-State lives in the URL hash (`#/project/<slug>/<page>/<shot_id>`, pages: overview shots sheets scenes characters locations props vehicles dialogue prompts generated export) so a reload restores it; zoom, layout sizes, grid/list, sort and loop/mute are kept in `localStorage` (`vs.prefs.v1`). Destructive operations (merge, remove boundary, delete project) use an in-page confirmation, never native dialogs.
+No mock data is ever shown.
+
+State lives in the URL hash (`#/project/<slug>/<page>/<shot_id>`, pages include overview shots sheets scenes characters locations props vehicles dialogue prompts generated production styles continuity storyboard profiles export) so a reload restores it; zoom, layout sizes, grid/list, sort and loop/mute are kept in `localStorage` (`vs.prefs.v1`). Destructive operations (merge, remove boundary, delete project) use an in-page confirmation, never native dialogs.
 
 **Keyboard shortcuts** (press `?` in the app): `Space`/`K` play-pause, `L` play / faster, `J` back 1 s, `<-`/`->` frame step (Shift 1 s, Alt 10 frames), `[` `]` or `,` `.` previous/next shot, `Home`/`End`, `S` split at playhead, `B`/`Enter` insert boundary, `Delete` remove boundary, `M` merge next (Shift+M previous), `R` mark reviewed, `I`/`O` set range in/out, `D` re-detect range, `Esc` clear range, `+` `-` `0` zoom / fit, `F` follow playhead. Timeline: Ctrl/Cmd+wheel or pinch zooms, wheel pans, drag a track to select a range, drag a boundary to move it, double-click to insert a boundary, right-click for the context menu.
 
-**Component map** (`web/js/components/`): `vs-app` (shell, splitters, global keys) · `vs-titlebar` · `vs-sidebar` · `vs-welcome` + `vs-file-browser` · `vs-overview` (+ `vs-progress`, `vs-config-form`, `vs-export-panel`) · `vs-shots-page` (+ `vs-player`, `vs-shots`) · `vs-inspector` · `vs-timeline` · `vs-sheets` · `vs-phase-page` + `vs-empty-state` · `vs-export-page` · overlays `vs-toasts`, `vs-confirm`, `vs-lightbox`, `vs-shortcuts`, `vs-redetect`. Shared modules: `api.js` (REST client), `sse.js` (EventSource with reconnect/replay), `store.js` (state, event bus, routing, selection/time), `actions.js` (edits + jobs), `ui.js` (overlay entry points), `util/`.
+**Component map** (Phase 1 shell shown; every page and panel is one custom element in `web/js/components/`, listed in the frontend section of `docs/ARCHITECTURE.md`): `vs-app` (shell, splitters, global keys) · `vs-titlebar` · `vs-sidebar` · `vs-welcome` + `vs-file-browser` · `vs-overview` (+ `vs-progress`, `vs-config-form`, `vs-export-panel`) · `vs-shots-page` (+ `vs-player`, `vs-shots`) · `vs-inspector` · `vs-timeline` · `vs-sheets` · `vs-phase-page` + `vs-empty-state` · `vs-export-page` · overlays `vs-toasts`, `vs-confirm`, `vs-lightbox`, `vs-shortcuts`, `vs-redetect`. Shared modules: `api.js` (REST client), `sse.js` (EventSource with reconnect/replay), `store.js` (state, event bus, routing, selection/time), `actions.js` (edits + jobs), `ui.js` (overlay entry points), `util/`.
 
 Test: `node --test test/web-smoke.test.js` (every file under `web/` is served with the right type and the static import graph resolves).
 
@@ -102,10 +106,9 @@ Limitations: embeddings, transcription and diarization are not offered by the CL
 SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `shots/*/metadata.json` are derived. CLI and server share the same services. Stages are `probe > detect > frames > contact_sheets`, plus `audio`, `proxy`, `previews`; each run records stage version, config hash, source hash and upstream hashes, so unchanged inputs are a cached no-op and an edit to one shot re-runs only that shot. Timestamps are decoded PTS (VFR safe).
 
 ## Roadmap
-* Phase 1 (this): deterministic shot breakdown, frames, sheets, audio silence, manual editing, exports, API + CLI.
-* Phase 2 (this backend): provider registry + OpenAI-compatible adapter, shot analysis, asset catalog and merge proposals, location consolidation, narrative scenes and sequences, transcription and dialogue, SRT/VTT/CSV/JSON exports, cost tracking and spending caps. The Phase 2 web UI is a separate task.
-* Phase 3 (this backend): styles, canon/adaptations, prompts, continuity, storyboards, media/takes, comparison + assembly, exports (docs/API.md "Phase 3"). Phase 4: image/video generation (interfaces only). Original Phase 2 note: stages are added to `src/stages/index.js` with `modelId` set.
-* Later: alternative detectors, richer exports (scene CSV/PDF), collaboration.
+* **Done:** Phase 1 (deterministic breakdown, editing, exports), Phase 2 (optional AI analysis, assets, locations, scenes, dialogue, providers incl. Codex/Claude CLI), Phase 3 (styles, canon, prompts, continuity, storyboards, takes, comparison, assembly preview), each with CLI, API and web UI.
+* **Next (Phase 4):** image/video generation integrations, continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
+* **Later:** alternative detectors (PySceneDetect, TransNetV2), richer exports, collaboration.
 
 ## Extending
 **Add a detector** (e.g. PySceneDetect or TransNetV2; not shipped):
@@ -152,3 +155,7 @@ video-studio compare render --shot shot_0001 ; assemble preview --missing origin
 video-studio profiles list|add|remove
 ```
 Everything is documented in `docs/API.md` (Phase 3). Prompts are deterministic and editable; edits are sticky; nothing is sent to a provider unless you run `adapt generate --llm` or `prompts polish`. Generator profiles are generic (no vendor limits are claimed): define your generator's limits with `profiles add`.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Source videos and generated media are never included in this repository; you are responsible for the rights to any footage you analyse or remake.
