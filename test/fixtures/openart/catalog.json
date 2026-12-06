@@ -1,0 +1,63 @@
+{
+ "balance": 4647,
+ "models": [
+  {
+   "id": "byte-plus-seedream-5-5",
+   "displayName": "Seedream 5.5",
+   "description": "Seedream 5.5 image model",
+   "modes": {
+    "image": [
+     {
+      "mode": "text2image",
+      "description": "Text to image",
+      "totalCredits": 9,
+      "affordable": true
+     },
+     {
+      "mode": "image2image",
+      "description": "Image to image",
+      "totalCredits": 13,
+      "affordable": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "vivix-w1",
+   "displayName": "Vivix W1",
+   "description": "Vivix W1 video",
+   "modes": {
+    "video": [
+     {
+      "mode": "text2video",
+      "description": "Text to video",
+      "totalCredits": 25,
+      "affordable": true
+     },
+     {
+      "mode": "image2video",
+      "description": "Image to video",
+      "totalCredits": 25,
+      "affordable": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "kling-v3",
+   "displayName": "Kling 3.0",
+   "description": "Kling 3.0 video",
+   "modes": {
+    "video": [
+     {
+      "mode": "image2video",
+      "description": "Image to video",
+      "totalCredits": 175,
+      "affordable": true
+     }
+    ]
+   }
+  }
+ ],
+ "upgradeUrl": "https://openart.ai/pricing?utm_source=mcp"
+}

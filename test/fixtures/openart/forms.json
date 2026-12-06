@@ -1,0 +1,664 @@
+{
+ "vivix-w1:text2video": {
+  "model": "vivix-w1",
+  "mode": "text2video",
+  "media": "video",
+  "jsonSchema": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 5000
+    },
+    "videoCount": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 8
+    },
+    "duration": {
+     "default": 5,
+     "type": "integer",
+     "minimum": 5,
+     "maximum": 15
+    },
+    "resolution": {
+     "default": "720p",
+     "type": "string",
+     "enum": [
+      "720p",
+      "1080p",
+      "1440p"
+     ]
+    },
+    "aspectRatio": {
+     "default": "16:9",
+     "type": "string",
+     "enum": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+     ]
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2147483647
+    },
+    "enhancePrompt": {
+     "default": false,
+     "type": "boolean"
+    },
+    "autoEnhancePrompt": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "prompt"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "vivix-w1:image2video": {
+  "model": "vivix-w1",
+  "mode": "image2video",
+  "media": "video",
+  "jsonSchema": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 5000
+    },
+    "videoCount": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 8
+    },
+    "duration": {
+     "default": 5,
+     "type": "integer",
+     "minimum": 5,
+     "maximum": 15
+    },
+    "resolution": {
+     "default": "720p",
+     "type": "string",
+     "enum": [
+      "720p",
+      "1080p",
+      "1440p"
+     ]
+    },
+    "aspectRatio": {
+     "default": "16:9",
+     "type": "string",
+     "enum": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+     ]
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2147483647
+    },
+    "enhancePrompt": {
+     "default": false,
+     "type": "boolean"
+    },
+    "startFrame": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "const": "image"
+      },
+      "id": {
+       "type": "string",
+       "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+      },
+      "url": {
+       "type": "string",
+       "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+      },
+      "label": {
+       "type": "string"
+      },
+      "source": {
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      },
+      "imageUrl": {
+       "type": "string"
+      },
+      "thumbnailUrl": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "type",
+      "id",
+      "label"
+     ],
+     "additionalProperties": false
+    },
+    "endFrame": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "const": "image"
+        },
+        "id": {
+         "type": "string",
+         "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+        },
+        "url": {
+         "type": "string",
+         "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+        },
+        "label": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        },
+        "imageUrl": {
+         "type": "string"
+        },
+        "thumbnailUrl": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "id",
+        "label"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "prompt",
+    "startFrame"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "byte-plus-seedream-5-5:text2image": {
+  "model": "byte-plus-seedream-5-5",
+  "mode": "text2image",
+  "media": "image",
+  "jsonSchema": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "minLength": 1
+    },
+    "background": {
+     "default": "auto",
+     "type": "string",
+     "enum": [
+      "auto",
+      "transparent",
+      "opaque"
+     ]
+    },
+    "resolution": {
+     "default": "1K",
+     "type": "string",
+     "enum": [
+      "1K",
+      "1.5K",
+      "2K"
+     ]
+    },
+    "aspectRatio": {
+     "default": "4:3",
+     "type": "string",
+     "enum": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "21:9"
+     ]
+    },
+    "imageCount": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 8
+    },
+    "autoEnhancePrompt": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "prompt"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "byte-plus-seedream-5-5:image2image": {
+  "model": "byte-plus-seedream-5-5",
+  "mode": "image2image",
+  "media": "image",
+  "jsonSchema": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "minLength": 1
+    },
+    "resolution": {
+     "default": "1K",
+     "type": "string",
+     "enum": [
+      "1K",
+      "1.5K",
+      "2K"
+     ]
+    },
+    "aspectRatio": {
+     "default": "4:3",
+     "type": "string",
+     "enum": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "16:9",
+      "9:16",
+      "3:2",
+      "2:3",
+      "21:9"
+     ]
+    },
+    "imageCount": {
+     "default": 1,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 8
+    },
+    "visualReferences": {
+     "maxItems": 10,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "const": "image"
+       },
+       "id": {
+        "type": "string",
+        "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+       },
+       "url": {
+        "type": "string",
+        "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+       },
+       "label": {
+        "type": "string"
+       },
+       "source": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "imageUrl": {
+        "type": "string"
+       },
+       "thumbnailUrl": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "type",
+       "id",
+       "label"
+      ],
+      "additionalProperties": false
+     },
+     "minItems": 1
+    }
+   },
+   "required": [
+    "prompt",
+    "visualReferences"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "kling-v3:image2video": {
+  "model": "kling-v3",
+  "mode": "image2video",
+  "media": "video",
+  "jsonSchema": {
+   "oneOf": [
+    {
+     "type": "object",
+     "properties": {
+      "generateSound": {
+       "default": true,
+       "type": "boolean"
+      },
+      "resolution": {
+       "default": "std",
+       "type": "string",
+       "enum": [
+        "std",
+        "pro",
+        "4k"
+       ]
+      },
+      "duration": {
+       "default": 5,
+       "type": "integer",
+       "minimum": 3,
+       "maximum": 15
+      },
+      "startFrame": {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "const": "image"
+        },
+        "id": {
+         "type": "string",
+         "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+        },
+        "url": {
+         "type": "string",
+         "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+        },
+        "label": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        },
+        "imageUrl": {
+         "type": "string"
+        },
+        "thumbnailUrl": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "id",
+        "label"
+       ],
+       "additionalProperties": false
+      },
+      "endFrame": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "image"
+          },
+          "id": {
+           "type": "string",
+           "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+          },
+          "url": {
+           "type": "string",
+           "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+          },
+          "label": {
+           "type": "string"
+          },
+          "source": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "imageUrl": {
+           "type": "string"
+          },
+          "thumbnailUrl": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "type",
+          "id",
+          "label"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "videoCount": {
+       "default": 1,
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 8
+      },
+      "shotType": {
+       "type": "string",
+       "enum": [
+        "customize",
+        "intelligence"
+       ],
+       "default": "intelligence"
+      },
+      "multiShot": {
+       "default": false,
+       "type": "boolean",
+       "const": false
+      },
+      "prompt": {
+       "type": "string",
+       "maxLength": 2500
+      }
+     },
+     "required": [
+      "startFrame",
+      "prompt"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "generateSound": {
+       "default": true,
+       "type": "boolean"
+      },
+      "resolution": {
+       "default": "std",
+       "type": "string",
+       "enum": [
+        "std",
+        "pro",
+        "4k"
+       ]
+      },
+      "duration": {
+       "default": 5,
+       "type": "integer",
+       "minimum": 3,
+       "maximum": 15
+      },
+      "startFrame": {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "const": "image"
+        },
+        "id": {
+         "type": "string",
+         "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+        },
+        "url": {
+         "type": "string",
+         "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+        },
+        "label": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        },
+        "imageUrl": {
+         "type": "string"
+        },
+        "thumbnailUrl": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "id",
+        "label"
+       ],
+       "additionalProperties": false
+      },
+      "endFrame": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "type": {
+           "type": "string",
+           "const": "image"
+          },
+          "id": {
+           "type": "string",
+           "description": "The file's id. An id of the form upload:<id> or resource:<id> is a handle, as OpenArt widgets and messages give it: pass it unchanged and leave out url, and the server finds the file."
+          },
+          "url": {
+           "type": "string",
+           "description": "Omit when id is a handle (upload:<id> or resource:<id>): the server fills in the file's URL."
+          },
+          "label": {
+           "type": "string"
+          },
+          "source": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "imageUrl": {
+           "type": "string"
+          },
+          "thumbnailUrl": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "type",
+          "id",
+          "label"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "videoCount": {
+       "default": 1,
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 8
+      },
+      "shotType": {
+       "type": "string",
+       "enum": [
+        "customize",
+        "intelligence"
+       ],
+       "default": "intelligence"
+      },
+      "multiShot": {
+       "type": "boolean",
+       "const": true
+      },
+      "prompt": {
+       "default": "",
+       "type": "string",
+       "maxLength": 2500
+      },
+      "multiPrompt": {
+       "maxItems": 6,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "index": {
+          "type": "integer"
+         },
+         "prompt": {
+          "default": "",
+          "type": "string"
+         },
+         "duration": {
+          "type": "integer",
+          "minimum": 1
+         }
+        },
+        "required": [
+         "index",
+         "duration"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": [
+      "startFrame",
+      "multiShot"
+     ],
+     "additionalProperties": false
+    }
+   ]
+  }
+ }
+}

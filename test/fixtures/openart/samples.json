@@ -1,0 +1,146 @@
+{
+ "account": {
+  "user": {
+   "uid": "uid_redacted",
+   "email": "someone@example.invalid"
+  },
+  "plan": "Plus",
+  "credits": 4647
+ },
+ "plan": {
+  "plan": {
+   "tier": 2000,
+   "name": "Plus",
+   "interval": "year"
+  },
+  "parallel": {
+   "totalLimit": 16,
+   "imageLimit": 8,
+   "videoLimit": 4,
+   "totalRunning": 0,
+   "imageRunning": 0,
+   "videoRunning": 0
+  }
+ },
+ "projects": {
+  "items": [
+   {
+    "id": "npPMpcQQPdszkyZQTfX5",
+    "name": "Mabuhay",
+    "isDefault": false,
+    "canGenerate": true
+   },
+   {
+    "id": "G7JK0aUdAVirXMkG0jpS",
+    "name": "Personal Project",
+    "isDefault": true,
+    "canGenerate": true
+   }
+  ],
+  "hasMore": false
+ },
+ "cost_t2v": {
+  "currency": "credits",
+  "pricingNote": "Each totalCredits is the cost of ONE job at the exact settings in `config`",
+  "balance": 4647,
+  "items": [
+   {
+    "model": "vivix-w1",
+    "displayName": "vivix-w1",
+    "mode": "text2video",
+    "config": {
+     "videoCount": 1,
+     "resolution": "720p",
+     "duration": 5,
+     "aspectRatio": "4:3"
+    },
+    "unitCredits": 25,
+    "quantity": 1,
+    "totalCredits": 25,
+    "affordable": true,
+    "mediaType": "video"
+   }
+  ],
+  "upgradeUrl": "https://openart.ai/pricing?utm_source=mcp"
+ },
+ "generate_pending": {
+  "status": "PENDING",
+  "historyId": "HIST1",
+  "projectId": "G7JK0aUdAVirXMkG0jpS",
+  "projectName": "Personal Project",
+  "folderId": null,
+  "prompt": "p",
+  "modelDisplayName": "Vivix W1",
+  "resourceCount": 1,
+  "aspectRatio": "4:3",
+  "resolution": "720p",
+  "pollAfterSeconds": 10
+ },
+ "creation_running": {
+  "status": "RUNNING",
+  "historyId": "HIST1",
+  "capabilityId": "vivix-w1:text2video",
+  "resources": [
+   {
+    "id": "RES1",
+    "mediaType": "video",
+    "url": "",
+    "status": "processing",
+    "aspectRatio": "4:3"
+   }
+  ],
+  "pollAfterSeconds": 5
+ },
+ "creation_completed_video": {
+  "status": "COMPLETED",
+  "historyId": "HIST1",
+  "capabilityId": "vivix-w1:text2video",
+  "aspectRatio": "4:3",
+  "resolution": "720p",
+  "resources": [
+   {
+    "id": "RES1",
+    "mediaType": "video",
+    "url": "URL",
+    "status": "completed",
+    "aspectRatio": "4:3",
+    "metadata": {
+     "width": 1104,
+     "height": 832,
+     "duration": 5.056,
+     "fps": 24,
+     "hasAudio": true
+    }
+   }
+  ]
+ },
+ "upload_sign": {
+  "uploadId": "UP1",
+  "signURL": "SIGN",
+  "accessURL": "ACCESS",
+  "contentType": "image/png",
+  "visualReference": {
+   "type": "image",
+   "id": "UP1",
+   "url": "ACCESS",
+   "label": "x.png"
+  }
+ },
+ "upload_meta": {
+  "mediaUrl": "ACCESS",
+  "mediaType": "image",
+  "metadata": {
+   "media_type": "image",
+   "width": 1152,
+   "height": 864,
+   "file_size_bytes": 1000,
+   "format": "png"
+  },
+  "visualReference": {
+   "type": "image",
+   "id": "UP1",
+   "url": "ACCESS",
+   "label": "x.png"
+  }
+ }
+}
