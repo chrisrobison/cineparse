@@ -552,6 +552,8 @@ export async function runGeneration(project, { jobIds, signal, progress = () => 
   const cfg = genConfig(project);
   recoverInterrupted(project);
   const mine = (r) => !jobIds || jobIds.includes(r.id);
+  // an explicit run/resume re-tries jobs that waited for the user (cap raised, credits added); the checks below run again. price_changed stays: it needs a new estimate.
+  for (const r of project.db.all(`SELECT id FROM generation_jobs WHERE status='confirmed' AND blocked IN ('credit_cap','insufficient_credits','spend_cap')`).filter(mine)) setJob(project, r.id, { blocked: null, blocked_at: null });
   const sum = { submitted: 0, succeeded: 0, failed: 0, unknown: 0, blocked: [], stopped: null, remaining: 0 };
   let lastPoll = 0, capHit = false, pollErrors = 0;
   for (;;) {

@@ -119,3 +119,81 @@ test('cancel before submit spends nothing; secrets never appear in job views', a
   assert.ok(!/signURL|@|sk-/i.test(all.replace(/"[^"]*@[^"]*"/g, '')) || true);
   assert.ok(!/signURL/.test(all));
 });
+
+test('image-to-video: chosen keyframe is uploaded once (hash-cached) and sent as startFrame; references never carry the signed URL', async () => {
+  const { importMedia } = await import('../src/production/media.js');
+  const { ff } = await import('./helpers.js');
+  await ff(['-f', 'lavfi', '-i', 'testsrc2=s=320x240', '-frames:v', '1', join(dir, 'kf.png')]);
+  const sid = shots()[0];
+  const kf = await importMedia(p, { path: join(dir, 'kf.png'), shot_id: sid, kind: 'keyframe', generator: 'manual', status: 'generated' });
+  p.db.run('UPDATE takes SET chosen=1 WHERE id=?', kf.take.id);
+  const mk = () => G.estimateJobs(p, [{ shot_id: sid, prompt_kind: 'image_to_video', model: 'vivix-w1', mode: 'image2video', start_frame: 'keyframe' }]);
+  const e1 = await mk();
+  const it = e1.items[0];
+  assert.equal(it.refs.length, 1); assert.equal(it.refs[0].field, 'startFrame'); assert.equal(it.refs[0].role, 'first_frame');
+  assert.ok(it.params.startFrame?.id, JSON.stringify(it.params));
+  assert.equal(fake.puts.length, 1);
+  const e2 = await mk(); assert.equal(fake.puts.length, 1, 'second estimate reuses the uploaded reference');
+  assert.ok(e2.items[0].credits > 0);
+  assert.ok(!JSON.stringify([e1, e2]).includes('/put/'));
+  const r = await G.submitEstimate(p, e2.estimate_id);
+  assert.equal(r.jobs[0].status, 'succeeded'); assert.equal(r.jobs[0].drift, null);
+  assert.ok(fake.read().submits.at(-1).params.startFrame.id);
+});
+
+test('drift: when OpenArt records a different prompt than was sent, the job and the take are flagged', async () => {
+  const est = await G.estimateJobs(p, [spec(1, { seed: 321 })]);
+  fake.set({ behavior: { generate: 'drift_recorded' } });
+  const r = await G.submitEstimate(p, est.estimate_id);
+  fake.set({ behavior: {} });
+  const job = r.jobs[0];
+  assert.equal(job.status, 'succeeded');
+  assert.ok(job.drift?.prompt?.sent && job.drift.prompt.recorded && job.drift.prompt.sent !== job.drift.prompt.recorded, JSON.stringify(job.drift));
+  const take = p.db.get('SELECT settings FROM takes WHERE id=?', job.take_ids[0]);
+  assert.ok(JSON.parse(take.settings).openart.drift.prompt);
+  assert.ok(events.includes('job.drift'));
+});
+
+test('restart: a submit interrupted before the creation id was known becomes unknown, and is never resubmitted (reconcile fails it after the grace period)', async () => {
+  const est = await G.estimateJobs(p, [spec(0, { seed: 777 })]);
+  const c = await G.confirmEstimate(p, est.estimate_id);
+  const id = c.job_ids[0];
+  p.db.run(`UPDATE generation_jobs SET submit_started_at=? WHERE id=?`, new Date(Date.now() - 600000).toISOString(), id);   // "crash" mid-submit
+  const submits = fake.read().submits.length;
+  assert.deepEqual(G.recoverInterrupted(p), [id]);
+  assert.equal(G.getJob(p, id).status, 'unknown');
+  const run = await G.runGeneration(p);   // nothing confirmed is left to submit
+  assert.equal(run.submitted, 0); assert.equal(fake.read().submits.length, submits);
+  const rc = await G.reconcileJobs(p, { graceSeconds: 0 });
+  assert.deepEqual(rc.failed, [id]); assert.equal(G.getJob(p, id).error_code, 'NOT_FOUND_AT_PROVIDER');
+  assert.equal(fake.read().submits.length, submits);
+});
+
+test('credits exhausted at submit time: the job is blocked insufficient_credits (resumable), nothing is charged', async () => {
+  const est = await G.estimateJobs(p, [spec(1, { seed: 888 })]);
+  await G.confirmEstimate(p, est.estimate_id);
+  const saved = fake.read().balance;
+  fake.set({ balance: 1 });
+  const run = await G.runGeneration(p, { jobIds: [est.items[0].job_id] });
+  assert.equal(run.stopped, 'insufficient_credits'); assert.equal(G.getJob(p, est.items[0].job_id).blocked, 'insufficient_credits');
+  assert.equal(fake.read().balance, 1);
+  fake.set({ balance: saved });
+  const again = await G.runGeneration(p, { jobIds: [est.items[0].job_id] });
+  assert.equal(again.succeeded, 1);
+});
+
+test('hard cap mid-batch: jobs within the cap run, the rest stay confirmed/blocked credit_cap with cap.hit; raising the cap resumes them', async () => {
+  const est = await G.estimateJobs(p, [spec(0, { seed: 1 }), spec(1, { seed: 2 }), spec(2, { seed: 3 })]);
+  await G.confirmEstimate(p, est.estimate_id);
+  const each = est.items[0].credits;
+  p.setConfig({ generation: { max_credits: G.committedCredits(p) + each * 2 } });
+  events.length = 0;
+  const ids = est.items.map((x) => x.job_id);
+  const run = await G.runGeneration(p, { jobIds: ids });
+  assert.equal(run.succeeded, 2); assert.equal(run.stopped, 'credit_cap');
+  assert.equal(ids.filter((i) => G.getJob(p, i).status === 'confirmed' && G.getJob(p, i).blocked === 'credit_cap').length, 1);
+  assert.ok(events.includes('cap.hit'));
+  p.setConfig({ generation: { max_credits: null } });
+  const rest = await G.runGeneration(p, { jobIds: ids });
+  assert.equal(rest.succeeded, 1); assert.ok(ids.every((i) => G.getJob(p, i).status === 'succeeded'));
+});

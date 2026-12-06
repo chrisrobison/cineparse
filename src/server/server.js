@@ -27,6 +27,7 @@ import { addProductionRoutes } from './routes-production.js';
 import { addGenerationRoutes } from './routes-generation.js';
 import { addValidationRoutes } from './routes-validation.js';
 import { addAssembleRoutes } from './routes-assemble.js';
+import { addBatchRoutes } from './routes-batch.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.ts', '.mts', '.m2ts', '.mpg', '.mpeg', '.wmv', '.flv', '.ogv', '.3gp']);
 const providerCapabilities = () => Object.entries(CAPABILITIES).map(([name, c]) => ({ name, ...c }));
@@ -237,6 +238,7 @@ export function createApp({ workspace = new Workspace(), bus = workspace.bus, we
   addGenerationRoutes({ add, proj, idle, startJob });
   addValidationRoutes({ add, proj });
   addAssembleRoutes({ add, proj, idle, startJob });
+  addBatchRoutes({ add, proj, workspace, inRoots, fsRoots });
 
   // ---------- media + static
   function serveMedia(req, res, rest) {

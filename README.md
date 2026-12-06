@@ -5,7 +5,7 @@ Video analysis and production breakdown studio. Decompose any video into shots, 
 - **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
 - **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
 - **Phase 3 (production tools):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step. The Production view shows each shot's original beside its prompts and imported takes.
-- **Phase 4 (in progress):** OpenArt image/video generation through the `claude` CLI is implemented (see "Phase 4" below); validation, assembly, batch and series bible follow.
+- **Phase 4:** OpenArt image/video generation (through the `claude` CLI), continuity validation, automatic assembly with audio sync, batch runs and the series bible are implemented (backend, CLI, REST; see "Phase 4" below). The web UI does not drive them yet.
 
 The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
 
@@ -107,7 +107,7 @@ SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `s
 
 ## Roadmap
 * **Done:** Phase 1 (deterministic breakdown, editing, exports), Phase 2 (optional AI analysis, assets, locations, scenes, dialogue, providers incl. Codex/Claude CLI), Phase 3 (styles, canon, prompts, continuity, storyboards, takes, comparison, assembly preview), each with CLI, API and web UI.
-* **Phase 4 (generation done; rest in progress):** continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
+* **Phase 4 (backend done; UI pending):** continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
 * **Later:** alternative detectors (PySceneDetect, TransNetV2), richer exports, collaboration.
 
 ## Extending
@@ -166,7 +166,14 @@ video-studio generate estimate --shots S0001-S0005 --prompt-kind text_to_video -
 video-studio generate submit est_xxxxxxxx         # the estimate id is the confirmation; nothing is spent before this
 video-studio generate list; video-studio generate credits
 ```
-Results are downloaded and imported as takes (metadata filled in, linked to the prompt version). Cost control: an estimate is single use and expires after 15 minutes; `generation.max_credits` (project) and `limits.max_credits` (global) cap spend; a batch stops at the cap and resumes later (`generate resume`). Security model and what is verified: docs/ARCHITECTURE.md ("Phase 4"). API: docs/API.md ("Generation (Phase 4)"). Phase 4 status: generation is implemented; continuity validation, automatic assembly, batch runs and the series bible follow in the same phase.
+Results are downloaded and imported as takes (metadata filled in, linked to the prompt version). Cost control: an estimate is single use and expires after 15 minutes; `generation.max_credits` (project) and `limits.max_credits` (global) cap spend; a batch stops at the cap and resumes later (`generate resume`). Security model and what is verified: docs/ARCHITECTURE.md ("Phase 4"). API: docs/API.md ("Generation (Phase 4)"). Phase 4 also adds (docs/API.md has the endpoints, shapes and SSE events):
+```bash
+video-studio validate shot S0001                  # deterministic checks (+ AI checks when an image_analysis provider is selected)
+video-studio assemble run --audio-mode original   # chosen takes -> mp4, audio sync report; then: assemble report | diff | export --format otio|edl|ffmpeg|chapters
+video-studio batch import ./season --stages probe,detect,frames; video-studio batch run batch_001
+video-studio series export --out bible.json; video-studio series import bible.json --dry-run
+```
+Phase 4 status: implemented (OpenArt generation, validation, assembly, batch, series bible). The web UI has not been updated for it yet.
 
 ## License
 

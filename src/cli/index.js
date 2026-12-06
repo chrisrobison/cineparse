@@ -10,7 +10,7 @@ import { capabilities } from '../ffmpeg.js';
 import { DEFAULT_PIPELINE, AI_STAGES } from '../stages/index.js';
 import { runSemantic, SEMANTIC_COMMANDS, printEstimate } from './semantic.js';
 import { runProduction, PRODUCTION_COMMANDS } from './production.js';
-import { runGenerationCli, runAssembleCli, GENERATION_COMMANDS } from './generation.js';
+import { runGenerationCli, runAssembleCli, runBatchCli, GENERATION_COMMANDS, BATCH_COMMANDS } from './generation.js';
 import { dryRunPipeline, preflightAi, resumeHint } from '../pipeline.js';
 import { parseTime, parseRange, timecode } from '../util/time.js';
 import { isAbort } from '../util/errors.js';
@@ -74,6 +74,8 @@ GENERATION (Phase 4, OpenArt through the claude CLI; spends credits ONLY after: 
   validate take <id>|shot <id>|scene <id> [--force --no-ai --json] | override <take> accept|reject|clear [--note t] | estimate <take...> | list [--status s]   (continuity checks; AI part optional)
   assemble run|plan [--scene id | --shots a-b | --range a-b] [--fit hold|trim|speed|natural --audio-mode original|take|mix|silent --no-loudnorm --missing skip|original|placeholder --transitions source|cut --fps n --width n --height n --crf n --name n --force]
   assemble runs|report [run]|diff [run]|export --format otio|edl|ffmpeg|chapters [--run id --out path]
+  batch import <dir|glob...> [--stages a,b --concurrency n --name n] | list | show <id> | estimate <id> [--stages a,b] | run <id> [--stages --concurrency --confirm est_id] | cancel <id> [item] | retry <id> [item...] | summary <id>
+  series export [--out file --style id --types a,b] | import <bible.json> [--dry-run --accept stable_id[:field],...] | links
   openart status [--live]|balance|projects|folders [--project id]|models [--q text --refresh]|profiles [list|refresh [--all --models a,b]]
 EXPORT
   export --format ${[...FORMATS, ...SEMANTIC_FORMATS, ...PRODUCTION_FORMATS].join('|')} [--out path]
@@ -187,6 +189,7 @@ async function run(cmd, args, f, ws, signal) {
     if (code !== null) return code;
   }
   if (cmd === 'assemble') { const code = await runAssembleCli(args, f, { getProject, makeUi, signal }); if (code !== null) return code; }
+  if (BATCH_COMMANDS.has(cmd)) return runBatchCli(cmd, args, f, { ws, getProject, signal });
   if (GENERATION_COMMANDS.has(cmd)) return runGenerationCli(cmd, args, f, { getProject, makeUi, signal });
   if (PRODUCTION_COMMANDS.has(cmd)) {
     const code = await runProduction(cmd, args, f, { getProject, makeUi, signal });

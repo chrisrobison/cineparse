@@ -825,5 +825,41 @@ Exports (`INTERCHANGE.md` has the details): `otio` (Video track with one Clip pe
 Config `assemble`: `source, fallback[], missing, fit, aspect_fit, width, height, fps 24, codec, crf 20, preset, chapters, transitions, dissolve_seconds 0.5, fade_seconds 0.6, audio{mode,loudnorm,i,tp,lra,fade_ms,duck_db,take_gain_db}, drift_tolerance 0.05, name`.
 CLI: `assemble plan|run [--scene id | --shots a-b | --range a-b] [--fit f --audio-mode m --no-loudnorm --missing m --transitions t --fps n --width n --height n --crf n --name n --force]`, `assemble runs`, `assemble report [run]`, `assemble diff [run]`, `assemble export --format otio|edl|ffmpeg|chapters [--run id --out path]`.
 
+## Batches / seasons (Phase 4)
+
+A batch is a queue of source videos; each video becomes its own project, run through a list of stages with a global concurrency. State is a workspace-level file (`<projects root>/.batches/batch_NNN.json`), so batch endpoints have no `:p`. Batch runs are independent of the per-project job slot (they own the projects they create).
+
+| method path | body | response |
+|---|---|---|
+| POST `/api/batches/import` | `{ path \| paths[] \| glob, name?, stages?, concurrency? }` | **201** `{ batch:<BatchView> }`. `path` = a video, a directory (recursive) or a glob (`*`, `**`, `?`); non-video files are ignored; must be inside the browsable roots (403 otherwise); nothing matched = 400 |
+| GET `/api/batches` | | `{ batches:[<BatchLine>] }` |
+| GET `/api/batches/:id` | | `{ batch:<BatchView> }` |
+| POST `/api/batches/:id/estimate` | `{ stages?, generate?: { defaults:{<JobSpec fields>} } }` | `{ estimate:<BatchEstimate> }` |
+| POST `/api/batches/:id/run` | `{ stages?, concurrency?, confirm_estimate_id? }` | **202** `{ batch:<BatchLine>, started:true }` (409 `BUSY`-style conflict if already running) |
+| POST `/api/batches/:id/cancel` | | `{ batch }` (running items are aborted; never-started items stay `pending`, resumable) |
+| POST `/api/batches/:id/retry` | `{ items?: [item ids] }` | `{ retried, batch }` failed/cancelled items go back to `pending`; call `run` again |
+| POST `/api/batches/:id/items/:item/cancel` / `.../retry` | | `{ item, cancelling? }` / `{ retried, batch }` |
+| GET `/api/batches/:id/summary` | | `{ summary:<Summary> }` |
+
+`<BatchLine>`: `{ id, name, status: "queued"|"running"|"done"|"finished_with_errors"|"paused"|"cancelled"|"failed", created_at, updated_at, stages, items, counts:{pending,running,done,failed,cancelled} }`. `<BatchView>` adds `options:{stages,concurrency,retries}`, `estimate`, `error`, `running`, and `items:[{ id: "item_001", path, name, project_slug, imported, status: "pending"|"running"|"done"|"failed"|"cancelled", stages:{<stage>:{status,error}}, attempts, error, progress, started_at, finished_at, duration_s }]`.
+Default stages: `config.batch.stages` (`probe, detect, frames, contact_sheets`; all registered stages are allowed, including `analyze`, `assemble`, `generate`). Resumability: items that are `done` are skipped unless the run asks for stages they have not completed (so "free stages first, then generate" works); items interrupted by a crash/restart (`running`) are re-queued; stages are hash-cached, so only unfinished work is redone. A failing item never stops the others.
+**Spending stages** (AI stages, `adaptations_generate`, `prompts_polish`, `generate`) need `confirm_estimate_id`: 409 `ESTIMATE_REQUIRED` / `ESTIMATE_UNKNOWN` / `ESTIMATE_EXPIRED` (15 min) / `ESTIMATE_MISMATCH` (other stages), 402 `CREDIT_CAP` (batch credits over the global cap). `<BatchEstimate>`: `{ id: "best_...", stages, created_at, expires_at, spends, total:{ ai_calls, ai_cost_usd (null = unknown/subscription), credits }, global_cap, items:[{ item_id, name, project_slug, note?, ai?:{calls,cost_usd,billing,within_caps,unconfigured}, generate?:{ estimate_id, credits, jobs, errors } | { error } }] }`. Items without shots yet get a `note` (run the free stages first). For `generate`, every item gets a normal generation estimate (all its shots, `defaults` per job); confirming the batch estimate confirms each of them (the per-item gates still re-quote prices and check caps), so credits are still spent only after the user confirmed once. `<Summary>`: `{ schema:"video-studio.batch-summary", version:1, batch_id, name, status, stages, counts, totals:{shots,credits,duration_s}, failures:[{item_id,name,error}], items:[{ item_id, name, path, project_slug, status, attempts, error, duration_s, stages, shots, takes, credits }] }`.
+SSE (on `/api/events` WITHOUT `?project=`, `project: null`): `batch.created` `{batch}`, `batch.estimated` `{batch_id, estimate}`, `batch.started` `{batch_id, stages, concurrency, items}`, `batch.item.started` `{batch_id,item_id}`, `batch.item.progress` `{batch_id,item_id,stage,progress,message}`, `batch.item.finished` / `batch.item.failed` / `batch.item.cancelled` `{batch_id,item_id,project?,error?}`, `batch.finished` `{batch_id,status,counts}`, `batch.failed` `{batch_id,error}`. The per-project events (`stage.*`, `job.*`, `credits.*`) are also emitted on each item's project.
+CLI: `batch import <dir|glob...> [--stages a,b --concurrency n --name n]`, `batch list`, `batch show <id>`, `batch estimate <id> [--stages a,b]`, `batch run <id> [--stages --concurrency --confirm est_id]` (exit 1 if any item failed), `batch cancel <id> [item]`, `batch retry <id> [item...]`, `batch summary <id>`. Config `batch`: `concurrency 1, stages, mode "project_per_source", retries`.
+
+## Series bible (Phase 4)
+
+Shares the cast/sets between the episode projects of one series. Every catalog asset gets a **stable id** (`<type>:<slug>`, wardrobe variants `wardrobe_variant:<parent slug>/<slug>`, `-2` suffix on collisions) kept in `series_links`; the same id in every episode project identifies the same character/location/prop.
+
+| method path | body | response |
+|---|---|---|
+| POST `/series/export` | `{ style_id?, types?: [asset types], name? }` | `{ bible:<Bible>, rel:"exports/series-bible.json", url }` |
+| POST `/series/import` | `{ bible, dry_run?: bool, accept?: ["stable_id" \| "stable_id:field"], style_id? }` | `<ImportResult>` (400 for a bible with a wrong schema/version, duplicate or malformed ids) |
+| GET `/series/links` | | `{ links:[{stable_id, asset_id, kind, origin: "exported"\|"imported"\|"matched", updated_at}] }` |
+
+`<Bible>`: `{ schema:"video-studio.series-bible", schema_version:1, exported_at, series:{name}, source_project, style_id, bible_hash, entries:[{ stable_id, type, name, description, parent: stable_id|null, aliases:[normalised labels], canon:{<field>:{value,locked}}, adaptation:{style_id,text}|null (only user-written or approved descriptions), local_ids:[ids in the exporting project] }], aliases:{<normalised name or alias>:stable_id}, note }`. Reference images are not embedded.
+**Import rules (never silently overwrite manual edits).** An entry is matched to a local asset by stable id, else by name/alias of the same type (a local asset that was only auto-linked by this project's own id scheme is reported under `matched` and its non-empty values are treated as the user's), else created (`origin: "series"`). Fields synced: `name`, `description`, `aliases` (added, never removed), `canon` (per field value + lock), `adaptation` (stored as a new user version; history stays). For each field the project remembers what the bible last put there (`series_links.snapshot`): a field still equal to that snapshot (or empty) is updated; a field the user changed since is **kept** and returned in `kept`; `accept` takes the bible's value for a conflict. `dry_run` computes everything and writes nothing. `<ImportResult>`: `{ dry_run, created:[{stable_id,asset_id,name}], matched:[...], updated:[{stable_id,asset_id,fields:[...]}], unchanged:[stable_id], kept:[{stable_id,asset_id,field,local,incoming,reason}], id_map:{stable_id:asset_id|null} }`. SSE: `series.imported` `{created,updated,kept}` and `assets.changed` `{op:"series_import"}`.
+CLI: `series export [--out file --style id --types a,b --name n]`, `series import <file> [--dry-run --accept id[:field],...] [--style id]`, `series links`.
+
 ## Not provided yet
-Batch runs and the series bible are Phase 4 steps documented as they land. Unknown endpoints return 404 `NOT_FOUND`.
+Unknown endpoints return 404 `NOT_FOUND`.

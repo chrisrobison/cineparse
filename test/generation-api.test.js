@@ -117,3 +117,14 @@ test('CLI: openart balance/profiles, generate estimate -> submit, list, credits;
   r = await cli('generate', 'credits'); assert.match(r.out, /committed \d+/);
   r = await cli('generate', 'submit', est.estimate_id); assert.equal(r.code, 1); assert.match(r.err, /already confirmed/);
 });
+
+test('secrets: no upload signed URL or credential text in the database, project.json, logs or exports', async () => {
+  const p = ws.open(slug);
+  const { exportProject } = await import('../src/exporters/index.js');
+  await exportProject(p, 'json');
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const bad = [];
+  const scan = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) { if (!['sources', 'generated', 'proxies', 'shots'].includes(e.name)) scan(f); } else if (statSync(f).size < 50e6 && !/\.(mp4|png|jpg|gz)$/.test(e.name)) { const t = readFileSync(f); if (t.includes('/put/') || t.includes('signURL') || t.includes('accessToken')) bad.push(f); } } };
+  scan(p.dir ?? join(dir, 'projects', slug));
+  assert.deepEqual(bad, []);
+});

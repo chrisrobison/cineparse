@@ -83,7 +83,8 @@ Bundles rewrite `path_kind='copied'`, `rel_path`, and null `abs_path`/`original_
 * `openart_refs(hash, project_id, reference JSON, uploaded_at)`: reference images already uploaded to OpenArt (content hash + OpenArt project). Never stores signed upload URLs.
 * `take_validations(id, take_id, cache_key, status, score, summary JSON, checks JSON, versions JSON, override accept|reject|null, override_note, overridden_at, created_at; UNIQUE(take_id, cache_key))`: continuity validation results (see API.md "Continuity validation"). The latest row per take is the current one.
 * `assembly_runs(id asm_NNN, status running|done|failed|cancelled, scope JSON, options JSON, report JSON (the assembly report, see API.md), output_rel, duration, cache_key, created_at)`. Outputs are files under `generated/assemble/` (`<name>.mp4`, `<name>.ffmetadata`, cached segments in `seg/`).
-* `series_links`: created by migration 7 for the series-bible step (documented with it).
+* `series_links(stable_id PK, asset_id, kind, origin exported|imported|matched, bible_hash, snapshot JSON, updated_at)`: stable series ids; `snapshot` = the values the bible last wrote (name, description, aliases, canon, adaptation), used to detect manual edits on import.
+* Batches are NOT in a project database: `<projects root>/.batches/batch_NNN.json` (see API.md "Batches").
 * `provider_calls` rows with provider `openart-shim` count the claude calls of the shim (subscription billing, no USD).
 * Caches (files, not tables): `cache/openart/catalog.json`, `cache/openart/forms/<model>__<mode>.json`, `cache/openart/profiles.json`, scratch dirs under `cache/openart/scratch` (deleted per call).
 

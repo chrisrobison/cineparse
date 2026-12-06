@@ -246,7 +246,7 @@ test('exports: prompts batch (JSON, CSV, per-kind txt, copy files, ref paths), s
   assert.ok(existsSync(join(bb.json.path, 'index.html')) && JSON.parse(readFileSync(join(bb.json.path, 'bible.json'), 'utf8')).characters.length >= 1);
   const pjs = await api('POST', `${P()}/export`, { format: 'json' });
   const proj = JSON.parse(readFileSync(pjs.json.path, 'utf8'));
-  assert.equal(proj.schema_version, 3); assert.ok(proj.production.prompts.length && proj.production.styles.styles.length >= 6 && proj.production.takes.length >= 3);
+  assert.equal(proj.schema_version, 4); assert.ok(proj.production.prompts.length && proj.production.styles.styles.length >= 6 && proj.production.takes.length >= 3);
   for (const f of [join(d, 'prompts.json'), pjs.json.path, mm.json.path, join(bb.json.path, 'bible.json')]) assert.ok(!readFileSync(f, 'utf8').includes(SECRET), `${f} has no secret`);
   assert.ok(!readFileSync(join(d, 'prompts.csv'), 'utf8').includes(SECRET));
   const b = await api('POST', `${P()}/export`, { format: 'bundle', options: { include_generated: false } }); assert.equal(b.status, 202); await waitIdle();

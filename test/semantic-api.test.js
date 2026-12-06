@@ -41,7 +41,7 @@ test('capabilities advertise the Phase 2 surface; Phase 1 export_formats unchang
   assert.deepEqual(c.semantic_export_formats, ['srt', 'vtt', 'transcript', 'scenes_csv', 'catalog_json', 'catalog_csv']);
   assert.deepEqual(c.ai_stages, ['analyze', 'transcribe', 'assets_discover', 'locations_consolidate', 'scenes_identify']);
   assert.ok(c.provider_capabilities.find((x) => x.name === 'image_analysis') && c.adapter_types.includes('openai-compatible'));
-  assert.equal(c.interchange_schema_version, 3);
+  assert.equal(c.interchange_schema_version, 4);
 });
 test('everything works with no provider: AI stages skip, deterministic parts still deliver', async () => {
   const dry = await api('POST', `${P()}/analyze`, { dry_run: true });
@@ -199,7 +199,7 @@ test('dialogue / speakers / transcript endpoints and exports', async () => {
     assert.ok(!readFileSync(r.json.path, 'utf8').includes(SECRET));
   }
   const pj = JSON.parse(readFileSync(join(srv.app.workspace.open(slug).dir, 'exports', 'project.json'), 'utf8'));
-  assert.equal(pj.schema_version, 3); assert.ok(pj.scenes.length >= 1 && pj.dialogue.length >= 3 && pj.catalog.assets.length >= 5 && pj.shot_analysis.length === 4 && Array.isArray(pj.sequences));
+  assert.equal(pj.schema_version, 4); assert.ok(pj.scenes.length >= 1 && pj.dialogue.length >= 3 && pj.catalog.assets.length >= 5 && pj.shot_analysis.length === 4 && Array.isArray(pj.sequences));
   assert.equal((await api('POST', `${P()}/export`, { format: 'docx' })).status, 400);
   assert.equal((await api('GET', `${P()}/audit?entity_type=dialogue`)).json.entries.length >= 2, true);
 });

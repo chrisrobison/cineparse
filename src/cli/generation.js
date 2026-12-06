@@ -4,10 +4,14 @@ import * as G from '../production/generation.js';
 import { clientFor } from '../production/generation.js';
 import * as V from '../production/validation.js';
 import * as A from '../production/assemble.js';
+import * as B from '../batch.js';
+import * as S from '../production/series.js';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { runStages } from '../pipeline.js';
 import { num } from './args.js';
 
 export const GENERATION_COMMANDS = new Set(['generate', 'openart', 'validate']);
+export const BATCH_COMMANDS = new Set(['batch', 'series']);
 const csv = (v) => (v == null ? undefined : String(v).split(',').map((s) => s.trim()).filter(Boolean));
 const need = (v, usage) => { if (v === undefined || v === '') throw new Error(`usage: ${usage}`); return v; };
 const table = (rows, cols) => {
@@ -149,5 +153,37 @@ export async function runAssembleCli(args, f, { getProject, makeUi, signal }) {
     case 'diff': { const d = A.diffRun(p, a ?? 'latest'); if (f.json) json(d); else { console.log(`run ${d.run_id}: original ${d.original_total}s, assembled ${d.assembled_total}s (delta ${d.total_delta}s); match ${d.counts.match}, changed ${d.counts.changed}, missing ${d.counts.missing}`); for (const s of d.shots.filter((x) => x.status !== 'match')) console.log(`  ${s.shot_id} ${s.status} duration ${s.duration_delta >= 0 ? '+' : ''}${s.duration_delta}s shift ${s.start_shift ?? '-'}s`); } return 0; }
     case 'export': { const r = A.exportAssembly(p, f.format ?? 'otio', { run_id: f.run ?? 'latest', out: f.out }); console.log(`${r.format}: ${r.path}`); return 0; }
     default: return null;
+  }
+}
+
+/** `batch ...` (workspace level) and `series export|import` (project level) */
+export async function runBatchCli(cmd, args, f, { ws, getProject, signal }) {
+  const [sub, a] = args;
+  const json = (o) => console.log(JSON.stringify(o, null, 2));
+  if (cmd === 'series') {
+    const p = getProject();
+    switch (sub) {
+      case 'export': { const bible = S.exportSeries(p, { styleId: f.style, types: csv(f.types), name: f.name }); const out = f.out ?? null; if (out) { writeFileSync(out, JSON.stringify(bible, null, 2)); console.log(`${bible.entries.length} entries -> ${out}`); } else json(bible); return 0; }
+      case 'import': {
+        const file = need(a, 'series import <bible.json> [--dry-run --accept id,id:field]');
+        const r = S.importSeries(p, JSON.parse(readFileSync(file, 'utf8')), { dry_run: f['dry-run'] === true, accept: csv(f.accept) ?? [], style_id: f.style });
+        if (f.json) json(r); else { console.log(`${r.dry_run ? '[dry run] ' : ''}created ${r.created.length}, matched ${r.matched.length}, updated ${r.updated.length}, unchanged ${r.unchanged.length}, kept (manual edits) ${r.kept.length}`); for (const k of r.kept) console.log(`  kept ${k.stable_id} ${k.field}: local ${JSON.stringify(k.local)} (bible: ${JSON.stringify(k.incoming)})`); }
+        return 0;
+      }
+      case 'links': { const l = S.listLinks(p); if (f.json) json(l); else table(l, ['stable_id', 'asset_id', 'origin']); return 0; }
+      default: throw new Error('usage: series export [--out file --style id --types a,b --name n] | import <file> [--dry-run --accept ...] | links');
+    }
+  }
+  const run = async (id, o) => { B.startBatch(ws, id, o); const ac = signal; const onAbort = () => B.cancelBatch(ws, id); ac?.addEventListener('abort', onAbort, { once: true }); const t = setInterval(() => { const b = B.loadBatch(ws, id); const c = b.items.filter((i) => i.status === 'done').length; process.stderr.write(`\r${c}/${b.items.length} done`); }, 1000); try { return await B.waitBatch(ws, id); } finally { clearInterval(t); process.stderr.write('\n'); ac?.removeEventListener('abort', onAbort); } };
+  switch (sub) {
+    case 'import': { const b = B.importBatch(ws, { input: args.slice(1), name: f.name, stages: csv(f.stages), concurrency: f.concurrency ? num(f.concurrency, 'concurrency') : undefined }); console.log(`${b.id}: ${b.items.length} item(s), stages ${b.options.stages.join(',')}`); if (f.json) json(B.batchView(ws, b.id)); return 0; }
+    case 'list': case undefined: { const l = B.listBatches(ws); if (f.json) json(l); else table(l.map((x) => ({ id: x.id, name: x.name, status: x.status, items: x.items, done: x.counts.done, failed: x.counts.failed, pending: x.counts.pending })), ['id', 'name', 'status', 'items', 'done', 'failed', 'pending']); return 0; }
+    case 'show': { const v = B.batchView(ws, need(a, 'batch show <id>')); if (f.json) json(v); else { console.log(`${v.id} ${v.status} stages ${v.stages.join(',')} concurrency ${v.options.concurrency}`); table(v.items.map((i) => ({ item: i.id, status: i.status, project: i.project_slug ?? '', name: i.name, error: (i.error ?? '').slice(0, 60) })), ['item', 'status', 'project', 'name', 'error']); } return 0; }
+    case 'estimate': { const e = await B.estimateBatch(ws, need(a, 'batch estimate <id> [--stages a,b]'), { stages: csv(f.stages), signal }); if (f.json) json(e); else { console.log(`estimate ${e.id}: AI calls ${e.total.ai_calls}, AI cost ${e.total.ai_cost_usd ?? 'unknown/subscription'}, generation credits ${e.total.credits}; expires ${e.expires_at}`); for (const i of e.items) console.log(`  ${i.item_id} ${i.name}: ${i.note ?? `ai ${i.ai?.calls ?? 0} calls, generate ${i.generate?.credits ?? 0} credits${i.generate?.error ? ` (${i.generate.error})` : ''}`}`); console.log(`confirm with: video-studio batch run ${a} --confirm ${e.id}`); } return 0; }
+    case 'run': { const id = need(a, 'batch run <id> [--stages a,b --concurrency n --confirm est_id]'); const b = await run(id, { stages: csv(f.stages), concurrency: f.concurrency ? num(f.concurrency, 'concurrency') : undefined, confirm_estimate_id: f.confirm }); const s = B.summaryOf(ws, b); if (f.json) json(s); else { console.log(`${b.id} ${b.status}: ${JSON.stringify(s.counts)}`); for (const x of s.failures) console.log(`  failed ${x.item_id} ${x.name}: ${x.error}`); } return b.items.some((i) => i.status === 'failed') ? 1 : 0; }
+    case 'cancel': { if (args[2]) json(B.cancelItem(ws, a, args[2])); else json(B.cancelBatch(ws, need(a, 'batch cancel <id> [item]'))); return 0; }
+    case 'retry': { json(B.retryItems(ws, need(a, 'batch retry <id> [item...]'), args.length > 2 ? args.slice(2) : undefined)); return 0; }
+    case 'summary': { json(B.summaryOf(ws, B.loadBatch(ws, need(a, 'batch summary <id>')))); return 0; }
+    default: throw new Error('usage: batch import <dir|glob...> [--stages a,b --concurrency n --name n] | list | show <id> | estimate <id> | run <id> [--confirm est] | cancel <id> [item] | retry <id> [item...] | summary <id>');
   }
 }

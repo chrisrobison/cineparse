@@ -11,8 +11,9 @@ import { buildCatalogJson } from './semantic.js';
 import { proposals } from '../semantic/catalog.js';
 import { unj as _unj } from '../db/db.js';
 import { buildProductionJson } from '../production/exports.js';
+import { buildPhase4Json } from '../production/exports4.js';
 
-export const INTERCHANGE_SCHEMA_VERSION = 3;   // 3: `production` section (styles, adaptations, canon, references, prompts, media/takes manifest; additive). 2: scenes, sequences, dialogue, speakers, shot analysis, asset catalog, location profiles (all additive; v1 readers ignore them)
+export const INTERCHANGE_SCHEMA_VERSION = 4;   // 4: `generation` section (OpenArt jobs, estimates, credit ledger, validations, assembly runs, series links; additive). 3: `production` section (styles, adaptations, canon, references, prompts, media/takes manifest; additive). 2: scenes, sequences, dialogue, speakers, shot analysis, asset catalog, location profiles (all additive; v1 readers ignore them)
 let pkgVersion = '0.0.0';
 try { pkgVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version; } catch { /* optional */ }
 
@@ -59,6 +60,7 @@ export function buildProjectJson(project, { portable = false } = {}) {
     audio_events: { silences },
     assets,
     production: buildProductionJson(project),
+    generation: buildPhase4Json(project),
     stage_runs: runs,
   });
 }
