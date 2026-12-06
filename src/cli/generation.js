@@ -56,7 +56,7 @@ export async function runGenerationCli(cmd, args, f, { getProject, makeUi, signa
     switch (sub) {
       case 'status': case undefined: { const o = { settings: { ...p.config('generation'), claude_command: undefined }, credits: G.capStatus(p), catalog: G.catalogView(p).fetched_at }; if (f.live) { o.account = await c().account(); o.plan = await c().plan(); } json(o); return 0; }
       case 'balance': { const [acc, plan] = [await c().account(), await c().plan()]; if (f.json) json({ balance: acc.credits, plan: acc.plan, parallel: plan?.parallel }); else console.log(`balance ${acc.credits} credits, plan ${acc.plan ?? '?'}${plan?.parallel ? `, parallel limits video ${plan.parallel.videoLimit} / image ${plan.parallel.imageLimit}` : ''}`); return 0; }
-      case 'projects': { const l = await c().projects(); if (f.json) json(l); else table(l.map((x) => ({ id: x.id, name: x.name, default: x.isDefault ? 'yes' : '', selected: x.id === p.config('generation').project_id ? '*' : '' })), ['id', 'name', 'default', 'selected']); return 0; }
+      case 'projects': { const l = await c().projects(); if (f.json) json(l); else table(l.map((x) => ({ id: x.id, name: x.name, default: x.is_default ? 'yes' : '', selected: x.id === p.config('generation').project_id ? '*' : '' })), ['id', 'name', 'default', 'selected']); return 0; }
       case 'folders': { const l = await c().folders(f.project ?? p.config('generation').project_id); if (f.json) json(l); else table(l.map((x) => ({ id: x.id, name: x.name })), ['id', 'name']); return 0; }
       case 'models': {
         if (f.refresh) await withUi(() => G.refreshCatalog(p, { forms: 'none', signal }));

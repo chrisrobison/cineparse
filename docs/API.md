@@ -17,7 +17,8 @@ Non-2xx responses: `{ "error": { "code": "BAD_REQUEST", "message": "human readab
 | 403 | `FORBIDDEN` (path outside allowed roots, bad Host/Origin, symlink escape) |
 | 404 | `NOT_FOUND`, `FILE_NOT_FOUND`, `NO_JOB` |
 | 405 | `METHOD` |
-| 409 | `BUSY`, `EXISTS`, `CONFLICT`, `SOURCE_MISSING` |
+| 402 | `INSUFFICIENT_CREDITS`, `CREDIT_CAP` (generation: balance too low / credit cap would be exceeded) |
+| 409 | `BUSY`, `EXISTS`, `CONFLICT`, `SOURCE_MISSING`, and the generation gate: `ESTIMATE_REQUIRED`, `ESTIMATE_UNKNOWN`, `ESTIMATE_EXPIRED`, `ESTIMATE_USED`, `ESTIMATE_STALE`, `PRICE_CHANGED` |
 | 413 | `TOO_LARGE` (body > 1 MiB) |
 | 416 | (media Range not satisfiable, empty body) |
 | 500 | `INTERNAL`, `PROCESS_FAILED`, `STAGE_FAILED` |
@@ -223,6 +224,8 @@ data: {"id":42,"type":"stage.progress","project":"sample","ts":"2026-12-04T02:56
 | `catalog.proposals` | `{ open: <number of open merge proposals> }` |
 | `locations.updated` | `{ ids:[location asset ids] }` |
 | `scenes.changed` | `{ op: "identify\|create\|move\|split\|merge\|update\|delete\|sequence", ids:[scene ids], ... }` - refetch scenes |
+| `job.estimated` / `job.confirmed` / `job.submitted` / `job.progress` / `job.succeeded` / `job.failed` / `job.cancelled` / `job.unknown` / `job.blocked` / `job.drift` | **generation events, see Phase 4.** Payload has `source: "generation"`. NOTE: `job.failed` and `job.cancelled` are ALSO emitted for the project job lifecycle (payload `<Job>`, no `source` field): tell them apart by `data.source === "generation"` |
+| `credits.updated` / `credits.warning` / `cap.hit` | generation credit events (Phase 4) |
 | `dialogue.changed` | `{ op: "transcribe\|add\|update\|delete\|speaker", ids:[dialogue ids], source_id }` |
 
 Phase 2 note: a `stage.finished` for an AI stage that stopped on a spend cap has `output.partial: true` and `output.message`; the matching `pipeline.finished.results[]` item then has `partial: true`.
@@ -643,5 +646,132 @@ A **media** row is an imported file (copied into `generated/<media_id>/`, origin
 
 `production { style, image_profile, video_profile, t2v_profile, profiles{}, kinds[], continuity_lookback 3, polish{batch_size 6, temperature 0.4, max_output_tokens 1500, concurrency 1}, adapt{batch_size 6, temperature 0.5, max_output_tokens 1500} }`, `storyboard { panels_per_page 6, aspect "4:3", include_prompts, include_dialogue, prompt_kind, prompt_excerpt_chars 240, page "letter", orientation "landscape", title }`, `media { thumb_width 480, proxy "auto", proxy_height 480, crf 24, preset }`, `render { height 360, fps 24, label, audio "original", fit "none", crf, preset, gap 8 }`, `assembly { width, height, fps 24, fit "hold" (hold|trim|speed|natural), audio "none" (none|takes|original), missing "skip" (skip|original|placeholder), crf, preset, watermark }`.
 
+## Generation (Phase 4)
+
+OpenArt image/video generation, driven by the `claude` CLI and the OpenArt connector (the "shim"). The app never reads Claude or OpenArt credentials: the `claude` CLI holds the connector login. **Spending is gated**: `POST /generate/estimate` prices jobs (read-only, free) and returns an `estimate_id`; `POST /generate/submit` needs `confirm_estimate_id` of a fresh, unexpired, unused estimate. Everything below is under `/api/projects/:p`.
+
+Credits are charged by OpenArt at submit. The per-job `credits_actual` is the account balance delta around the submit (approximate when jobs overlap; `credits_approximate` says so).
+
+### Gate errors (every endpoint that can spend)
+| status | code | meaning |
+|---|---|---|
+| 409 | `ESTIMATE_REQUIRED` | no `confirm_estimate_id` |
+| 409 | `ESTIMATE_UNKNOWN` / `ESTIMATE_USED` / `ESTIMATE_EXPIRED` / `ESTIMATE_STALE` | not an estimate of this project / already confirmed / older than `generation.estimate_ttl_minutes` (15) / invalidated (prompt or price changed) |
+| 409 | `PRICE_CHANGED` | re-quote at confirm differs from the estimate (`details.changed[{job,was,now}]`); the estimate becomes `stale`, estimate again |
+| 402 | `INSUFFICIENT_CREDITS` | OpenArt balance < estimate (`details.needed`, `details.balance`) |
+| 402 | `CREDIT_CAP` | would exceed `generation.max_credits` or the global cap (`details.cap`) |
+| 400 | `BAD_REQUEST` | nothing generatable (all items errored; `details.errors[{spec,error,error_code}]`), bad params for the model form, unknown model/mode |
+| 502 | `OPENART_*`, `PROVIDER_*` | connector/CLI failure: `OPENART_ERROR`, `OPENART_UNAVAILABLE` (connector not connected), `PROVIDER_NOT_INSTALLED`, `PROVIDER_AUTH`, `PROVIDER_RATE_LIMITED` (Claude plan limit), `PROVIDER_TIMEOUT` |
+
+Refusals during a run (parallel limit, OpenArt rate limit, insufficient credits at submit, Claude usage limit) do **not** fail jobs: the job stays `confirmed` with `blocked` set and is resumable (`POST /generate/resume`).
+
+### OpenArt account, catalog, profiles
+| method path | body / query | response |
+|---|---|---|
+| GET `/openart/status` | `?live=1` also queries OpenArt | `{ provider:{configured,id,claude_model,command}, settings:{project_id,folder_id,models,max_credits,concurrency}, credits:<CapStatus>, catalog:{fetched_at,stale}, account?:{plan,credits}, plan?:{plan,parallel}, note }` |
+| GET `/openart/balance` | | `{ balance, plan, parallel:{totalLimit,imageLimit,videoLimit,totalRunning,...}\|null, credits:<CapStatus> }` (the account email/uid are never returned) |
+| GET `/openart/projects` | | `{ projects:[{id,name,is_default,can_generate}], selected }` |
+| GET `/openart/folders` | `?project_id=` (default: configured) | `{ project_id, folders:[{id,name,...}], selected }` |
+| GET `/openart/models` | `?q=&media=image\|video&refresh=1` | `{ fetched_at, stale, ttl_hours, balance, models:[{id,name,description,modes:[{mode,media,credits,affordable}]}], defaults:{<prompt kind>:{model,mode}} }` from the cache (`cache/openart/catalog.json`); `refresh=1` re-fetches |
+| GET `/openart/profiles` | | `{ profiles:[<Profile>] }` real generator profiles built from model form schemas |
+| POST `/openart/profiles/refresh` | `{ forms:"defaults"\|"all"\|"none", models?:["id"\|"id:mode"] }` | `defaults`/`none`: **200** `{ fetched_at, balance, models, modes, profiles:[ids], errors:[{model,mode,error}] }`. `all`: **202** job `openart_refresh` (fetches every model's form) |
+
+**Profiles**: id `openart:<model>:<mode>` (usable anywhere a profile id is: `prompts generate --profile`, `profiles show`). `dynamic: true`, plus an `openart` block `{ model, mode, form_hash, fetched_at, params:{prompt,negative,duration,aspect,resolution,count,seed,audio,enhance}, resolutions, slots:[{field,role,array?,max}], required, variants, default_credits, unknown:[notes] }`. Only limits present in the form schema are claimed (aspects, duration range, `max_prompt_chars` from `maxLength`, reference slots such as `startFrame`/`endFrame`/`visualReferences` with `maxItems`). When the schema is silent (for example no prompt `maxLength`) a conservative default is used and the gap is listed in `openart.unknown`. Catalog + forms are cached for `generation.catalog_ttl_hours`.
+
+### Estimate
+`POST /generate/estimate` -> **200** `{ estimate: <Estimate> }`. Body, either:
+* `{ jobs: [<JobSpec>] }` (max 200), or
+* `{ shots: ["S0001",..] | "S0001-S0005" | "a,b", range?:"10-60", scene?:"scene id", assets?:["asset id"], defaults:{<JobSpec fields>} }`.
+
+`JobSpec`: `{ shot_id | asset_id | prompt_id, prompt_kind?, model?, mode?, profile?, prompt_version?, count? (<= generation.max_variants), seed?, aspect?, duration?, resolution?, start_frame?: "keyframe"|"source_frame"|"previous_last_frame", refs?: [{media_id|path, role}], params?: {raw form overrides}, openart_project_id?, folder_id?, style_id? }`. Defaults: kind `image_to_video` for shots, `character_reference_image` for assets; model/mode from `generation.models[prompt_kind]`.
+
+What it does (all free): resolves the prompt (the active Phase 3 prompt for the target and profile; one is generated if missing), fits it to the profile (truncated at a sentence boundary to the model's limit, warning added), chooses duration from the shot duration (clamped to the model's range, warning for splits), maps 4:3 to the nearest supported aspect (with the crop/pad note), drops the negative prompt when unsupported, fills reference slots in priority order (explicit refs, start frame, locked character refs first, other characters, location), **uploads reference images to OpenArt** (free; a quote with a reference needs a real id; cached per content hash and OpenArt project), builds and validates params against the form schema, and prices every job with `openart_model_cost` (one claude call per 10 jobs).
+
+`<Estimate>`:
+```json
+{ "estimate_id": "est_9f2c...", "status": "open|used|expired|stale|cancelled", "kind": "job", "credits_total": 50, "jobs": 2,
+  "balance": 4588, "affordable": true,
+  "cap": { "project_cap": 500, "committed": 0, "global_cap": null, "global_committed": 0, "remaining": 500, "requested": 50, "would_exceed": false, "fraction": 0.1, "warnings": [] },
+  "within_cap": true, "created_at": "...", "expires_at": "...", "expires_in_seconds": 899,
+  "items": [ { "job_id": "genjob_001", "shot_id": "S0001", "asset_id": null, "prompt_kind": "text_to_video", "profile": "openart:vivix-w1:text2video", "model": "vivix-w1", "mode": "text2video",
+      "credits": 25, "count": 1, "affordable": true, "params": { "prompt": "...", "duration": 5, "aspectRatio": "4:3" },
+      "prompt": { "id": "P0007", "version": 2, "text": "...", "negative": null, "hash": "..." },
+      "refs": [ { "role": "first_frame", "field": "startFrame", "source": "chosen keyframe take", "asset_id": null, "locked": false, "hash": "...", "openart_ref_id": "upload:..." } ],
+      "plan": { "duration": { }, "aspect": "4:3", "requested_duration": 5 }, "warnings": ["..."], "quote_config": { } },
+    { "error": "...", "error_code": "BAD_PARAMS", "spec": { } } ],
+  "errors": 1, "confirm": { "endpoint": "POST /api/projects/<p>/generate/submit", "body": { "confirm_estimate_id": "est_..." }, "note": "..." } }
+```
+Items with `error` cannot be submitted (they have no job); the estimate covers only the good items. Job rows are created with status `estimated`. `GET /generate/estimates/:id` returns the same view (`status` becomes `expired` after `expires_at`); `POST /generate/estimates/:id/cancel` -> `{ estimate_id, cancelled_jobs }`.
+
+### Submit
+`POST /generate/submit` `{ confirm_estimate_id }` -> **202** `{ job:<Job>, confirmed:{estimate_id,credits_total,balance,cap,job_ids}, jobs:[<GenerationJob>] }`.
+Synchronously (before any job exists) the gate runs: unknown/expired/used/stale estimate (409), re-quote of every job (409 `PRICE_CHANGED`), balance (402), caps (402). Then jobs are `confirmed` and a project job `generate` (kind of the app-level `<Job>`; progress via SSE and `GET /generate/jobs`) runs them: concurrency `generation.concurrency` and the plan's parallel limit (`openart/balance.parallel`), one claude call per submit, polls all running jobs in one claude call every `generation.poll_seconds`, downloads results app-side, imports takes.
+
+Convenience: `POST /generate/image` and `POST /generate/video` take one `JobSpec` (+ `shot_id`/`asset_id`). **Without** `confirm_estimate_id` they only estimate: **200** `{ submitted:false, estimate, next }`. With it they submit like `/generate/submit` (202). `POST /generate/resume` (202 job) continues confirmed/blocked/running jobs and first reconciles `unknown` ones. `POST /generate/reconcile` -> `{ checked, adopted:[ids], completed:[ids], failed:[ids], still_unknown:[{job_id,why}] }`.
+
+### Jobs
+`GET /generate/jobs?status=&shot_id=&asset_id=&estimate_id=&batch_id=&kind=&limit=&offset=` -> `{ total, counts:{status:n}, jobs:[<GenerationJob>], credits:<CapStatus> }`. `GET /generate/jobs/:id` -> `{ job }`.
+
+`<GenerationJob>`:
+```json
+{ "id": "genjob_001", "kind": "image|video",
+  "status": "draft|estimated|confirmed|submitted|running|succeeded|failed|cancelled|unknown",
+  "blocked": null, "shot_id": "S0001", "asset_id": null, "prompt_id": "P0007", "prompt_version": 2, "prompt_kind": "text_to_video", "profile_id": "openart:vivix-w1:text2video",
+  "provider": "openart", "model": "vivix-w1", "mode": "text2video", "params": { }, "prompt_text": "...", "refs": [ ], "plan": { "warnings": [ ], "count": 1 },
+  "openart_project_id": "G7JK0aUdAVirXMkG0jpS", "folder_id": null, "estimate_id": "est_...", "batch_id": null,
+  "credits_est": 25, "credits_actual": 25, "credits_approximate": false, "balance_before": 4647, "balance_after": 4622,
+  "creation_id": "<OpenArt historyId>", "outputs": [ { "resource_id": "...", "url": "https://cdn.openart.ai/...", "media_id": "M0012", "duplicate": false, "bytes": 2700000 } ],
+  "take_ids": ["T0004"], "seed": null, "attempts": 1, "error": null, "error_code": null,
+  "drift": null, "notes": [ { "at": "...", "note": "..." } ],
+  "submitted_at": "...", "finished_at": "...", "created_at": "...", "updated_at": "..." }
+```
+`blocked` (only with `confirmed`): `parallel_limit` | `rate_limited` | `claude_rate_limited` | `insufficient_credits` | `credit_cap` | `price_changed` | `spend_cap`; `error` holds the message. `parallel_limit`/`rate_limited`/`claude_rate_limited` are retried automatically after `generation.block_retry_seconds`; the others wait for the user (`resume`).
+`unknown` = the submit's outcome is not known (timeout, lost result, app killed during submit, poll timeout, cancel after submit). It is counted as possibly charged and is **never resubmitted automatically**: `reconcile` looks it up in the OpenArt creation list (model, mode, prompt, time window) and re-attaches it; after 60 s without a match it becomes `failed` `NOT_FOUND_AT_PROVIDER` (not charged).
+`drift`: non-null when what OpenArt recorded differs from what the app sent: `{ prompt?:{sent,recorded}, aspect?, resolution?, references?:{sent,recorded}, params?:{<key>:{sent,recorded}} }`. The Claude turn is a tool-call shim; this check catches a model that altered the call. The same data is on the take (`settings.openart.drift`).
+
+| method path | body | response |
+|---|---|---|
+| POST `/generate/jobs/:id/cancel` | | `{ job }`. Before submit: `cancelled` (nothing spent). After submit: best effort only, the connector has no cancel tool; the job becomes `unknown`/`CANCEL_UNSUPPORTED` and may still complete |
+| POST `/generate/jobs/:id/fetch` | | `{ job, creation_status }`: status check + download + take import for a job with a creation id (spends nothing; use after a failed download) |
+| POST `/generate/jobs/:id/resolve` | `{ action:"adopt", history_id }` \| `{ action:"abandon" }` \| `{ action:"resubmit" }` | `{ job }` for `unknown` jobs. `resubmit` only after you verified in OpenArt that nothing was created |
+| GET `/generate/credits` | | `{ cap:<CapStatus>, ledger:[{id,ts,job_id,kind:reserve\|charge\|note,credits,balance_before,balance_after,approximate,note}], by_status:[{status,jobs,credits}], note }` |
+
+`<CapStatus>`: `{ project_cap, committed, global_cap, global_committed, remaining, requested, would_exceed, fraction, warnings[] }`. `committed` counts `credits_actual` (else `credits_est`) of submitted/running/succeeded/unknown jobs. Caps: `generation.max_credits` (per project) and `limits.max_credits` in the user providers file (global, all projects; `PUT /api/providers/limits`).
+
+**Imported takes**: each downloaded file is imported through the normal media import (sha256 dedupe, ffprobe metadata auto-filled: width, height, duration, fps, codecs, audio) as a take on the shot (kind `keyframe` for images, `video`) linked to the prompt id + exact version, `generator: "openart"`, `model`, `prompt_text`, and `settings.openart = { model, mode, profile, params, creation_id, resource_id, openart_project_id, folder_id, credits_est, credits_actual, credits_approximate, estimate_id, job_id, drift, refs, output_metadata, variant }`. For asset jobs the image becomes a reference image of the asset. Downloads: http(s) only to hosts in `generation.download.allow_hosts` (default `cdn.openart.ai`, `*.openart.ai`), no redirects, no credentials/cookies, size cap `generation.download.max_bytes`, content type must be `video/*` or `image/*`.
+
+### Generation SSE events
+All carry `source: "generation"`.
+| event | `data` |
+|---|---|
+| `job.estimated` | `{ source, estimate:<Estimate> }` |
+| `job.confirmed` | `{ source, job:<GenerationJob> }` |
+| `job.submitted` | `{ source, job }` (has `creation_id`) |
+| `job.progress` | `{ source, job }` (status `submitted`/`running`; emitted at each poll) |
+| `job.succeeded` | `{ source, job }` (has `take_ids`, `outputs`) |
+| `job.failed` / `job.cancelled` | `{ source, job }` (also emitted without `source` by the app job lifecycle) |
+| `job.unknown` | `{ source, job }` (needs reconcile) |
+| `job.blocked` | `{ source, job }` (`job.blocked` reason) |
+| `job.drift` | `{ source, job_id, drift }` |
+| `credits.updated` | `{ source, balance (null if unknown), committed, project_cap, global_cap, remaining }` |
+| `credits.warning` | `{ source, fraction, committed, project_cap }` (once per threshold in `generation.warn_fractions`) |
+| `cap.hit` | `{ source, cap:<CapStatus>, blocked_jobs:[ids] }` (a batch stops mid-way; confirmed jobs stay `confirmed`/`blocked: credit_cap`, resumable after raising the cap) |
+| `profiles.changed` | `{ source:"openart", count }` |
+
+### Stage `generate`
+Registered stage (`POST /pipeline/run {stages:["generate"]}` or CLI `run`) with `extra.generate = { confirm_estimate_id }` or `{ resume: true }`. Without a confirmed estimate it **fails** (it can never spend by itself). Config key `generation`.
+
+### Settings: `config.generation`
+`provider "openart"`, `project_id` (default `G7JK0aUdAVirXMkG0jpS`), `folder_id` (null = Uncategorized), `models` `{ <prompt kind>: { model, mode } }` (defaults: keyframes/reference images `byte-plus-seedream-5-5:text2image`, videos `vivix-w1:image2video|text2video`; checked against the live catalog at estimate time), `claude_command` (null = auto-detect `claude`), `claude_model` (`haiku`), `shim_timeout_ms`, `max_credits` (null), `warn_fractions` `[0.5,0.8,0.95]`, `concurrency` 2, `poll_seconds` 8, `poll_timeout_minutes` 45, `estimate_ttl_minutes` 15, `catalog_ttl_hours` 24, `start_frame` `keyframe`, `resolution`, `seed`, `max_variants` 4, `verify` true, `block_retry_seconds` 30, `upload.max_bytes` (20 MiB), `download.{max_bytes, allow_hosts, timeout_ms}`. No secrets live here. Provider record (optional, `PUT /api/providers/openart` with `{ type:"openart", claude_model?, command?, timeout_ms? }`): no base_url or key is accepted. Also reserved for later steps: `validate`, `assemble`, `batch`.
+
+### CLI
+```
+generate estimate (--shot id | --shots a-b | --range a-b | --scene id | --asset id | --assets a,b) [--prompt-kind k --model m --mode md --profile openart:m:md --count n --seed n --aspect a --duration s --resolution r --start-frame keyframe|source_frame|previous_last_frame --prompt id] [--json]
+generate image|video <selection> [--confirm est_id]     # estimate only, unless --confirm
+generate submit <estimate_id> | resume | reconcile | status [job] | list [--status --shot --asset --estimate --kind] | cancel <job|est_id> | fetch <job> | resolve <job> --action adopt|abandon|resubmit [--history id] | credits
+openart status [--live] | balance | projects | folders [--project id] | models [--q text --refresh] | profiles [list | refresh [--all] [--models a,b]]
+```
+Exit code 1 on gate errors with the same messages as the API.
+
 ## Not provided yet
-Image/video **generation** (Phase 4): `POST /generate/:media` returns 501 and CLI `generate image|video` prints "Phase 4, not implemented" (exit 2). Generate with an external tool and import the result. Unknown endpoints return 404 `NOT_FOUND`.
+Continuity validation, automatic assembly with audio sync, batch runs and series bible are Phase 4 steps documented below as they land. Unknown endpoints return 404 `NOT_FOUND`.

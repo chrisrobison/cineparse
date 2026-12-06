@@ -5,7 +5,7 @@ Video analysis and production breakdown studio. Decompose any video into shots, 
 - **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
 - **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
 - **Phase 3 (production tools):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step. The Production view shows each shot's original beside its prompts and imported takes.
-- **Phase 4 (not yet built):** image/video generation (`generate image|video` prints "Phase 4, not implemented"; generate elsewhere and import with `media import`).
+- **Phase 4 (in progress):** OpenArt image/video generation through the `claude` CLI is implemented (see "Phase 4" below); validation, assembly, batch and series bible follow.
 
 The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
 
@@ -49,7 +49,7 @@ bin/video-studio assets list|proposals|merge|rename|confirm|reject ...   scenes 
 bin/video-studio export --format srt|vtt|transcript|scenes_csv|catalog_json|catalog_csv
 ```
 Plain `run` stays deterministic. AI stages without a provider print "skipped - provider not configured" and nothing else changes. Spending caps: `config set ai.limits.total_usd=5` (project) and `providers limit monthly_usd 20` (all projects).
-`--project` defaults to the most recently updated project. Projects live in `projects/<slug>/` (override with `--home <dir>` or `VIDEO_STUDIO_PROJECTS`). `prompts` and `generate` print a "not implemented" message (exit code 2). Ctrl-C cancels the running stage cleanly.
+`--project` defaults to the most recently updated project. Projects live in `projects/<slug>/` (override with `--home <dir>` or `VIDEO_STUDIO_PROJECTS`). Ctrl-C cancels the running stage cleanly.
 
 ## HTTP API
 `docs/API.md` is the authoritative contract (every endpoint, JSON shapes, SSE events, media URLs). Summary: `/api/projects[...]` (projects, sources, config, shots + edit ops, detect/extract/sheets/audio/proxy/previews/pipeline jobs, stage runs, exports, assets), `/api/events` (SSE), `/api/fs` (sandboxed file browser), `/media/<project>/...` (frames, sheets, video with Range). Binds `127.0.0.1`; Host/Origin checks; path traversal protected.
@@ -62,7 +62,7 @@ Plain `run` stays deterministic. AI stages without a provider print "skipped - p
 3. **Shots**: *Player* (video, transport, neighbouring-shot strip) or *Browser* (grid/list, text + field filters, sorting, multi-select, bulk review status, virtualised). The inspector (right) edits review status, notes and tags and offers split / merge / remove boundary / re-extract / re-detect range. The Canvas timeline (bottom) supports zoom, pan, scrub, range selection, boundary dragging and a context menu.
 4. **Contact sheets**: overall and per-shot sheets with paging, zoom and regenerate.
 5. **Phase 2 pages** (real data once analysis has run; otherwise empty states with a call to action): AI settings (providers, per-capability selection, caps, cost estimates), Scenes, Characters / Locations / Props / Vehicles (with merge proposals, auto-merge review and audit history), Dialogue.
-6. **Phase 3 pages**: Production (per-shot original, prompt components with observed/inferred/adapted badges, versions and diffs, takes, side-by-side compare), Prompts (batch tools), Styles, Cast & Sets (locked attributes, adaptations, references), Continuity, Storyboard (HTML + PDF), Profiles, Generated media. Phase 4 actions (real generation) are disabled and labelled.
+6. **Phase 3 pages**: Production (per-shot original, prompt components with observed/inferred/adapted badges, versions and diffs, takes, side-by-side compare), Prompts (batch tools), Styles, Cast & Sets (locked attributes, adaptations, references), Continuity, Storyboard (HTML + PDF), Profiles, Generated media. The web UI does not drive Phase 4 yet (generation actions are disabled there; use the CLI or the API in docs/API.md).
 
 No mock data is ever shown.
 
@@ -107,7 +107,7 @@ SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `s
 
 ## Roadmap
 * **Done:** Phase 1 (deterministic breakdown, editing, exports), Phase 2 (optional AI analysis, assets, locations, scenes, dialogue, providers incl. Codex/Claude CLI), Phase 3 (styles, canon, prompts, continuity, storyboards, takes, comparison, assembly preview), each with CLI, API and web UI.
-* **Next (Phase 4):** image/video generation integrations, continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
+* **Phase 4 (generation done; rest in progress):** continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
 * **Later:** alternative detectors (PySceneDetect, TransNetV2), richer exports, collaboration.
 
 ## Extending
@@ -155,6 +155,18 @@ video-studio compare render --shot shot_0001 ; assemble preview --missing origin
 video-studio profiles list|add|remove
 ```
 Everything is documented in `docs/API.md` (Phase 3). Prompts are deterministic and editable; edits are sticky; nothing is sent to a provider unless you run `adapt generate --llm` or `prompts polish`. Generator profiles are generic (no vendor limits are claimed): define your generator's limits with `profiles add`. Notes: the sidebar "Generated media" count is media FILES (takes are shown on the page); the assembly preview `fit` is `hold` (pad short takes), `trim` (never pad, short takes are flagged), `speed` (retime) or `natural`; deleting a generator profile marks its prompts stale and *orphaned* (filter on the Prompts page); a Production URL such as `#/project/x/production/shot_0004/take_003/wipe` restores the shot, selected take and compare mode on reload.
+
+## Phase 4: generation with OpenArt (via the claude CLI)
+
+```bash
+video-studio openart balance                      # needs `claude` logged in with the OpenArt connector enabled
+video-studio openart profiles refresh             # catalog + form schemas -> openart:<model>:<mode> profiles
+video-studio prompts generate --shots S0001-S0005 --profile openart:vivix-w1:image2video
+video-studio generate estimate --shots S0001-S0005 --prompt-kind text_to_video --model vivix-w1 --mode text2video
+video-studio generate submit est_xxxxxxxx         # the estimate id is the confirmation; nothing is spent before this
+video-studio generate list; video-studio generate credits
+```
+Results are downloaded and imported as takes (metadata filled in, linked to the prompt version). Cost control: an estimate is single use and expires after 15 minutes; `generation.max_credits` (project) and `limits.max_credits` (global) cap spend; a batch stops at the cap and resumes later (`generate resume`). Security model and what is verified: docs/ARCHITECTURE.md ("Phase 4"). API: docs/API.md ("Generation (Phase 4)"). Phase 4 status: generation is implemented; continuity validation, automatic assembly, batch runs and the series bible follow in the same phase.
 
 ## License
 

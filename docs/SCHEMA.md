@@ -76,5 +76,14 @@ Bundles rewrite `path_kind='copied'`, `rel_path`, and null `abs_path`/`original_
 * `media(id, kind, media_type, path, original_name, original_path, size_bytes, hash UNIQUE, mime, width, height, duration, fps, vcodec, acodec, has_audio, probe, thumb_path, poster_path, proxy_path, sidecar, asset_id)`.
 * `takes(id, shot_id, media_id, take_no, kind keyframe|video, status pending|generated|approved|rejected, chosen, rating, notes, continuity_notes, prompt_id, prompt_version, generator, model, seed, settings, prompt_text)`.
 
+## Phase 4 tables (migration 7 `phase4_generation_validation_assembly`, SCHEMA_VERSION 7)
+* `generation_jobs(id, kind image|video, shot_id, asset_id, prompt_id, prompt_version, prompt_kind, profile_id, provider, model, mode, params JSON (exactly what is sent to OpenArt), prompt_text, refs JSON, plan JSON, openart_project_id, folder_id, estimate_id, batch_id, status, blocked, blocked_at, credits_est, credits_actual, credits_approximate, balance_before, balance_after, creation_id, resource_ids, outputs JSON, take_ids JSON, seed, attempts, error, error_code, drift JSON, notes JSON, raw JSON (capped submit info; never a signed URL), submit_started_at, submitted_at, finished_at, created_at, updated_at)`. `submit_started_at` set and `creation_id` null while `confirmed` means an interrupted submit (becomes `unknown` on restart).
+* `generation_estimates(id, kind, job_ids JSON, items JSON, credits_total, balance, cap JSON, status open|used|expired|stale|cancelled, created_at, expires_at, used_at)`.
+* `credit_ledger(id, ts, job_id, kind reserve|charge|note, credits, balance_before, balance_after, approximate, note)`. A global JSONL ledger (`credit-ledger.jsonl` beside the user providers file) records reservations across projects for the global cap.
+* `openart_refs(hash, project_id, reference JSON, uploaded_at)`: reference images already uploaded to OpenArt (content hash + OpenArt project). Never stores signed upload URLs.
+* `take_validations`, `assembly_runs`, `series_links`: created by migration 7 for the validation, assembly and series-bible steps (documented with them).
+* `provider_calls` rows with provider `openart-shim` count the claude calls of the shim (subscription billing, no USD).
+* Caches (files, not tables): `cache/openart/catalog.json`, `cache/openart/forms/<model>__<mode>.json`, `cache/openart/profiles.json`, scratch dirs under `cache/openart/scratch` (deleted per call).
+
 ## Derived files (not tables)
 `project.json` (see INTERCHANGE.md) and `shots/<id>/metadata.json` are regenerated from these tables after edits and stage completion.
