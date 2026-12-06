@@ -97,17 +97,18 @@ class VsProductionPage extends VsElement {
     const scenes = sem.scenes;
     const prof = (cls, label, pred) => {
       const cur = sessionProfile(cls), opts = prod.profiles.filter(pred);
-      return `<label class="inl small">${label} <select class="p-prof" data-cls="${cls}" aria-label="${label} profile for this session">${opts.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.id === prod.profileDefaults[cls] ? ' (project default)' : ''}</option>`).join('')}</select></label>`;
+      return `<label class="inl small">${label} <select class="p-prof" name="p_prof_${cls}" data-cls="${cls}" aria-label="${label} profile for this session">${opts.map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}${p.id === prod.profileDefaults[cls] ? ' (project default)' : ''}</option>`).join('')}</select></label>`;
     };
-    const n = this.list().length, ov = this.override?.override;
-    el.innerHTML = `<label class="inl small">Scene <select class="f-scene" aria-label="Filter by scene"><option value="">All scenes</option>${scenes.map((s) => `<option value="${esc(s.id)}" ${s.id === this.f.scene ? 'selected' : ''}>${esc(s.name || s.id)} (${s.shot_count})</option>`).join('')}</select></label>
-      <label class="inl small">Status <select class="f-status" aria-label="Filter by status">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === this.f.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="inl small"><input type="checkbox" class="f-stale" ${this.f.status === 'stale' ? 'checked' : ''}> stale only</label>
+    const n = this.list().length, ov = this.override?.override, genOpen = !!el.querySelector('.prod-gen[open]');
+    el.innerHTML = `<label class="inl small">Scene <select class="f-scene" name="f_scene" aria-label="Filter by scene"><option value="">All scenes</option>${scenes.map((s) => `<option value="${esc(s.id)}" ${s.id === this.f.scene ? 'selected' : ''}>${esc(s.name || s.id)} (${s.shot_count})</option>`).join('')}</select></label>
+      <label class="inl small">Status <select class="f-status" name="f_status" aria-label="Filter by status">${STATUSES.map(([v, l]) => `<option value="${v}" ${v === this.f.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="inl small"><input type="checkbox" class="f-stale" name="f_stale" ${this.f.status === 'stale' ? 'checked' : ''}> stale only</label>
       <span class="small dim">${n}/${state.shots.length}</span>
+      <span class="grow"></span><details class="prod-gen" ${genOpen ? 'open' : ''}><summary class="small" title="Style of this shot and the generator profiles used for prompts">Style &amp; generator <span class="dim">${esc(styleById(ov?.style_id ?? ov ?? prod.activeStyle)?.name || 'project style')}</span></summary><div class="prod-gen-pop">
       <label class="inl small" title="Style used for this shot's prompts">Style
-        <select class="p-style" aria-label="Style for this shot"><option value="">${esc(styleById(prod.activeStyle)?.name || prod.activeStyle || 'project style')} (project)</option>${prod.styles.filter((s) => s.id !== prod.activeStyle).map((s) => `<option value="${esc(s.id)}" ${ov?.style_id === s.id || ov === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label><span class="grow"></span>
+        <select class="p-style" name="p_style" aria-label="Style for this shot"><option value="">${esc(styleById(prod.activeStyle)?.name || prod.activeStyle || 'project style')} (project)</option>${prod.styles.filter((s) => s.id !== prod.activeStyle).map((s) => `<option value="${esc(s.id)}" ${ov?.style_id === s.id || ov === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
       ${prof('image', 'Image', (p) => p.media === 'image')}${prof('video', 'Video', (p) => p.media === 'video')}${prof('t2v', 'T2V', (p) => p.media === 'video')}
-      <a class="small" href="#/project/${encodeURIComponent(state.slug)}/profiles" title="Edit generator profiles">profiles</a>
+      <a class="small" href="#/project/${encodeURIComponent(state.slug)}/profiles" title="Edit generator profiles">profiles</a></div></details>
       <span class="small dim kbd-hint" title="Keyboard">&#8592;/&#8594; or K/J: shots &middot; Space: play original &middot; C: copy prompt</span>`;
   }
   paintBanners() {

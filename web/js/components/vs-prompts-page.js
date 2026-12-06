@@ -13,7 +13,7 @@ const ALL_KINDS = [...SHOT_KINDS, ...ASSET_KINDS];
 /** Prompts: summary, bulk regenerate / polish / approve, batch export, and a virtualized table of every active prompt. */
 class VsPromptsPage extends VsElement {
   init() {
-    this.f = { kind: '', status: '', stale: false, q: '', scene: '', author: '', target: '' };
+    this.f = { kind: '', status: '', stale: false, q: '', scene: '', author: '', target: '', orphaned: '' };
     this.checked = new Set(); this.rows = [];
     this.innerHTML = `<div class="page-pad pr3"><div class="pagehead"><h1>Prompts</h1><span class="dim small">Every active prompt of the project. Open a shot in Production to read its components and copy text.</span></div>
       <div class="pr3-sum panel"></div>
@@ -36,7 +36,7 @@ class VsPromptsPage extends VsElement {
   paintSummary() {
     const ps = prod.prompts, by = (fn) => ps.filter(fn).length;
     const kinds = ALL_KINDS.map((k) => [k, by((p) => p.kind === k)]).filter(([, n]) => n);
-    this.querySelector('.pr3-sum').innerHTML = !prod.promptsLoaded ? '<div class="skeleton" style="height:40px"></div>' : `<div class="cont-stats"><span><b>${ps.length}</b> active prompts</span><span><b>${by((p) => p.status === 'draft')}</b> draft</span><span><b class="${by((p) => p.status === 'approved') ? '' : 'dim'}">${by((p) => p.status === 'approved')}</b> approved</span><span><b class="${by((p) => p.status === 'stale') ? 'bad' : 'dim'}">${by((p) => p.status === 'stale')}</b> stale</span><span><b>${by((p) => p.pending_review)}</b> awaiting review</span><span><b>${by((p) => p.author === 'user')}</b> edited by you</span><span><b>${by((p) => p.target_type === 'asset')}</b> for assets</span></div>
+    this.querySelector('.pr3-sum').innerHTML = !prod.promptsLoaded ? '<div class="skeleton" style="height:40px"></div>' : `<div class="cont-stats"><span><b>${ps.length}</b> active prompts</span><span><b>${by((p) => p.status === 'draft')}</b> draft</span><span><b class="${by((p) => p.status === 'approved') ? '' : 'dim'}">${by((p) => p.status === 'approved')}</b> approved</span><span><b class="${by((p) => p.status === 'stale') ? 'bad' : 'dim'}">${by((p) => p.status === 'stale')}</b> stale</span><span><b>${by((p) => p.pending_review)}</b> awaiting review</span>${by((p) => p.orphaned) ? `<span title="Profile deleted: filter by Profile, Orphaned"><b class="bad">${by((p) => p.orphaned)}</b> orphaned</span>` : ''}<span><b>${by((p) => p.author === 'user')}</b> edited by you</span><span><b>${by((p) => p.target_type === 'asset')}</b> for assets</span></div>
       <div class="chips-row" style="margin-top:6px">${kinds.map(([k, n]) => `<span class="chip">${esc(KIND_LABEL[k])} ${n}</span>`).join(' ')}</div>`;
   }
   scopeFields(prefix) {
@@ -95,12 +95,13 @@ class VsPromptsPage extends VsElement {
       <label class="inl">Author <select data-f="author"><option value="">All</option><option ${this.f.author === 'machine' ? 'selected' : ''}>machine</option><option ${this.f.author === 'user' ? 'selected' : ''}>user</option></select></label>
       <label class="inl">Scene <select data-f="scene"><option value="">All</option>${sem.scenes.map((s) => `<option value="${esc(s.id)}" ${this.f.scene === s.id ? 'selected' : ''}>${esc(s.name || s.id)}</option>`).join('')}</select></label>
       <label class="inl">Target <select data-f="target"><option value="">Shots and assets</option><option value="shot" ${this.f.target === 'shot' ? 'selected' : ''}>Shots</option><option value="asset" ${this.f.target === 'asset' ? 'selected' : ''}>Assets</option></select></label>
+      <label class="inl" title="Prompts built for a generator profile that was deleted">Profile <select data-f="orphaned"><option value="">All</option><option value="yes" ${this.f.orphaned === 'yes' ? 'selected' : ''}>Orphaned (profile deleted)</option><option value="no" ${this.f.orphaned === 'no' ? 'selected' : ''}>Profile exists</option></select></label>
       <label class="inl"><input type="checkbox" data-f="stale" ${this.f.stale ? 'checked' : ''}> stale only</label>
       <input type="search" class="pf-q" placeholder="Search shot id, asset or text" aria-label="Search prompts" value="${esc(keep)}">`;
   }
   apply() {
     const f = this.f;
-    this.rows = prod.prompts.filter((p) => (!f.kind || p.kind === f.kind) && (!f.status || p.status === f.status) && (!f.stale || p.status === 'stale') && (!f.author || p.author === f.author) && (!f.target || p.target_type === f.target)
+    this.rows = prod.prompts.filter((p) => (!f.kind || p.kind === f.kind) && (!f.status || p.status === f.status) && (!f.stale || p.status === 'stale') && (!f.author || p.author === f.author) && (!f.orphaned || (f.orphaned === 'yes') === !!p.orphaned) && (!f.target || p.target_type === f.target)
       && (!f.scene || (p.target_type === 'shot' && sceneOfShot(p.target_id)?.id === f.scene)) && (!f.q || `${p.target_id} ${assetOf(p.target_id)?.name || ''} ${p.text}`.toLowerCase().includes(f.q)))
       .sort((a, b) => (a.target_type === b.target_type ? (state.byId.get(a.target_id)?.start ?? 0) - (state.byId.get(b.target_id)?.start ?? 0) || a.target_id.localeCompare(b.target_id) || a.kind.localeCompare(b.kind) : a.target_type === 'shot' ? -1 : 1));
     this.querySelector('.pr3-foot').textContent = `${this.rows.length} of ${prod.prompts.length} prompts${this.checked.size ? ` · ${this.checked.size} checked` : ''}`;
@@ -119,7 +120,7 @@ class VsPromptsPage extends VsElement {
       const p = this.rows[i], sh = state.byId.get(p.target_id), asset = p.target_type === 'asset' ? assetOf(p.target_id) : null;
       const link = sh ? `<a href="#/project/${slug}/production/${esc(sh.id)}" data-open="${esc(sh.id)}">${pad4(sh.index)} <span class="dim mono small">${esc(sh.id)}</span></a>` : asset ? `<a href="#/project/${slug}/${typePage(asset.type)}/${esc(asset.id)}">${esc(asset.name)}</a>` : esc(p.target_id);
       html += `<div class="pr3-row st-${p.status}" style="top:${i * ROW}px" role="row"><input type="checkbox" data-chk="${esc(p.id)}" ${this.checked.has(p.id) ? 'checked' : ''} aria-label="Check ${esc(p.id)}"><span class="ellip">${link}</span><span class="ellip">${esc(KIND_LABEL[p.kind] || p.kind)}</span>
-        <span><span class="chip ${p.status === 'approved' ? 'chip-ok' : p.status === 'stale' ? 'chip-fail' : ''}">${p.status}</span>${p.pending_review ? ' <b class="rv" title="newer machine version waiting">!</b>' : ''}</span><span>${p.author === 'user' ? '&#9998; you' : 'machine'}</span><span class="r mono small">${p.chars}</span><span class="ellip dim" title="${esc(p.text.slice(0, 400))}">${esc(p.text)}</span></div>`;
+        <span><span class="chip ${p.status === 'approved' ? 'chip-ok' : p.status === 'stale' ? 'chip-fail' : ''}">${p.status}</span>${p.orphaned ? ` <span class="chip chip-warn" title="The generator profile ${esc(p.profile_id)} was deleted. Regenerate with an existing profile; this prompt is kept for reference.">orphaned</span>` : ''}${p.pending_review ? ' <b class="rv" title="newer machine version waiting">!</b>' : ''}</span><span>${p.author === 'user' ? '&#9998; you' : 'machine'}</span><span class="r mono small">${p.chars}</span><span class="ellip dim" title="${esc(p.text.slice(0, 400))}">${esc(p.text)}</span></div>`;
     }
     this.spacer.innerHTML = html;
   }

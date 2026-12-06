@@ -137,3 +137,17 @@ test('browser-verification fixes stay in place (job bar cancel, confirm above di
   assert.match(rd('js/components/vs-takes-panel.js'), /rememberTake/, 'selected take is remembered per shot');
   assert.doesNotMatch(rd('js/components/vs-prod-pipeline.js'), /runJob\(\(\) => api\.adaptGenerate/, 'template adaptation is synchronous, not a job');
 });
+
+test('take routes: #/project/x/production/<shot>/<take>[/wipe] round-trips; take belongs to its shot; every form control gets a name', async () => {
+  Object.assign(globalThis, { window: { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) }, location: { hash: '' }, history: { replaceState() {} }, localStorage: { getItem: () => null, setItem() {} }, document: { addEventListener() {}, querySelector: () => null, getElementById: () => null, documentElement: { style: {} } } });
+  const { parseHash, buildHash } = await import('../web/js/store.js');
+  assert.deepEqual(parseHash('#/project/p/production/shot_0004/take_003/wipe'), { page: 'production', slug: 'p', shotId: 'shot_0004', entity: null, takeId: 'take_003', cmpMode: 'wipe' });
+  assert.deepEqual(parseHash('#/project/p/production/shot_0004/take_003'), { page: 'production', slug: 'p', shotId: 'shot_0004', entity: null, takeId: 'take_003', cmpMode: null });
+  assert.equal(parseHash('#/project/p/production/shot_0004/take_003/bogus').cmpMode, null);
+  assert.equal(parseHash('#/project/p/shots/shot_0004/take_003').takeId, null, 'only the production page carries a take');
+  assert.equal(buildHash({ page: 'production', slug: 'p', shotId: 'shot_0004', takeId: 'take_003', cmpMode: 'wipe' }), '#/project/p/production/shot_0004/take_003/wipe');
+  assert.equal(buildHash({ page: 'production', slug: 'p', shotId: 'shot_0004', takeId: 'take_003', cmpMode: 'side' }), '#/project/p/production/shot_0004/take_003');
+  assert.equal(buildHash({ page: 'production', slug: 'p', shotId: null, takeId: 'take_003' }), '#/project/p/production', 'no take without a shot');
+  const src = readFileSync(join(WEB, 'js/main.js'), 'utf8');
+  assert.match(src, /watchFieldNames\(\)/, 'form controls without id/name are named at runtime');
+});

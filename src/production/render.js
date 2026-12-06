@@ -95,13 +95,17 @@ export function compareView(project, shotId, takeIds) {
     takes, prompts, render: { endpoint: `/api/projects/${project.slug}/compare/render`, job: 'comparison_render' } };
 }
 
+/** ffmpeg atempo chain playing audio `speed` times faster (each atempo stage is limited to 0.5..2) */
+function atempoChain(speed) { const out = []; let f = speed; while (f > 2) { out.push('atempo=2'); f /= 2; } while (f < 0.5) { out.push('atempo=0.5'); f /= 0.5; } out.push(`atempo=${round6(f)}`); return out.join(','); }
+
 /**
  * assembly preview: chosen takes concatenated in shot order at the ORIGINAL shot durations (a review cut, not a final render).
- * opts: { shotIds|shots|range|scene_id, width, height, fps, fit: hold|trim|natural, audio: none|takes|original, missing: skip|original|placeholder, watermark, name, force }
+ * opts: { shotIds|shots|range|scene_id, width, height, fps, fit: hold|trim|speed|natural, audio: none|takes|original, missing: skip|original|placeholder, watermark, name, force }
  * Per shot the clip used is the chosen video take, else the chosen keyframe image (held), else the `missing` policy.
  */
 export async function renderAssembly(project, o = {}, { signal, progress = () => {} } = {}) {
   const cfg = { ...project.config('assembly'), ...Object.fromEntries(Object.entries(o).filter(([k, v]) => v != null && ['width', 'height', 'fps', 'fit', 'audio', 'missing', 'watermark', 'crf', 'preset'].includes(k))) };
+  if (!['hold', 'trim', 'speed', 'natural'].includes(cfg.fit)) throw badRequest('fit must be hold|trim|speed|natural');
   const f = filterFrom(project, { shotIds: o.shotIds, shots: o.shots, range: o.range });
   let ids = f.shotIds;
   if (o.scene_id) { if (!project.db.get('SELECT 1 FROM scenes WHERE id=?', o.scene_id)) throw notFound(`Scene ${o.scene_id}`); ids = sceneShotIds(makeCtx(project), o.scene_id); }
@@ -131,9 +135,19 @@ export async function renderAssembly(project, o = {}, { signal, progress = () =>
   const ptr = join(project.path('generated/assembly'), `${name}.key`);
   let t0 = 0;
   const timeline = plan.map((p) => {
-    const dur = p.skipped ? 0 : p.use === 'video_take' && cfg.fit === 'natural' ? p.natural : p.duration;
+    const isTake = p.use === 'video_take', diff = isTake ? round6(p.natural - p.duration) : 0, fits = Math.abs(diff) < 0.04;
+    // fit: hold = pad a short take with its last frame, cut a long one; trim = cut a long take, NEVER pad (a short take plays at its natural length and is flagged);
+    //      speed = retime the whole take to the shot duration; natural = every take at its own length
+    const dur = p.skipped ? 0 : !isTake || fits ? p.duration : cfg.fit === 'natural' ? p.natural : cfg.fit === 'trim' ? Math.min(p.natural, p.duration) : p.duration;
     const r = { shot_id: p.shot.id, use: p.use, take_id: p.take_id ?? null, start: round6(t0), duration: round6(dur), shot_duration: p.shot.duration };
-    if (p.use === 'video_take') { const diff = round6(p.natural - p.duration); r.note = Math.abs(diff) < 0.04 ? 'matches the shot duration' : diff > 0 ? (cfg.fit === 'natural' ? `take is ${diff}s longer than the shot (kept)` : `take trimmed by ${diff}s to the shot duration`) : (cfg.fit === 'natural' ? `take is ${-diff}s shorter than the shot (kept)` : `take is ${-diff}s shorter: last frame held`); }
+    if (isTake) {
+      if (fits) r.note = 'matches the shot duration';
+      else if (cfg.fit === 'natural') r.note = diff > 0 ? `take is ${diff}s longer than the shot (kept)` : `take is ${-diff}s shorter than the shot (kept)`;
+      else if (cfg.fit === 'speed') { r.speed = round6(p.natural / p.duration); r.note = `take retimed x${r.speed.toFixed(2)} to the shot duration (${diff > 0 ? 'sped up' : 'slowed down'})`; }
+      else if (diff > 0) r.note = `take trimmed by ${diff}s to the shot duration`;
+      else if (cfg.fit === 'trim') { r.short = true; r.note = `take is ${-diff}s SHORT: not padded (trim), the cut runs ${-diff}s shorter than the original here`; }
+      else r.note = `take is ${-diff}s shorter: last frame held`;
+    }
     if (p.use === 'keyframe_take') r.note = 'still image held for the shot duration (no video take chosen)';
     if (p.use === 'original') r.note = 'no take chosen: original shot used';
     if (p.use === 'placeholder') r.note = 'no take chosen: placeholder';
@@ -141,7 +155,7 @@ export async function renderAssembly(project, o = {}, { signal, progress = () =>
     t0 += dur; return r;
   });
   const total = round6(t0);
-  const res = { rel, path: out, url: `/media/${project.slug}/${rel}`, width: W, height: H, fps: cfg.fps, duration: total, shots: shots.length, used: used.length, skipped_shots: plan.filter((p) => p.skipped).map((p) => p.shot.id), missing_policy: cfg.missing, fit: cfg.fit, audio: cfg.audio, timeline, cached: false, key };
+  const res = { rel, path: out, url: `/media/${project.slug}/${rel}`, width: W, height: H, fps: cfg.fps, duration: total, shots: shots.length, used: used.length, skipped_shots: plan.filter((p) => p.skipped).map((p) => p.shot.id), missing_policy: cfg.missing, fit: cfg.fit, short_shots: timeline.filter((x) => x.short).map((x) => x.shot_id), audio: cfg.audio, timeline, cached: false, key };
   if (existsSync(out) && existsSync(ptr) && !o.force && (await import('node:fs')).readFileSync(ptr, 'utf8') === key) { res.cached = true; return res; }
   const audioFor = await Promise.all(used.map(async (p) => (cfg.audio === 'none' ? false : p.use === 'video_take' ? !!p.media.has_audio : p.original ? probeAudio(p.file) : false)));
   const build = (labels) => {
@@ -154,9 +168,10 @@ export async function renderAssembly(project, o = {}, { signal, progress = () =>
       else if (p.use === 'keyframe_take') args.push('-loop', '1', '-t', String(D), '-i', p.file);
       else if (p.use === 'original') args.push('-ss', String(p.seek), '-t', String(D), '-i', p.file);
       else args.push('-f', 'lavfi', '-t', String(D), '-i', `color=c=0x202020:s=${W}x${H}:r=${cfg.fps}`);
+      const tlSpeed = tl.speed ?? null;
       const wm = labels && cfg.watermark ? `,${drawLabel(`PREVIEW ${p.shot.id}${p.use === 'placeholder' ? ' NO TAKE' : ''}`, { bottom: true })}` : '';
-      chains.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=${cfg.fps},tpad=stop_mode=clone:stop_duration=${D},trim=duration=${D},setpts=PTS-STARTPTS${wm}[v${i}]`);
-      if (cfg.audio !== 'none') chains.push(audioFor[i] ? `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration=${D},asetpts=PTS-STARTPTS[a${i}]` : `anullsrc=r=48000:cl=stereo,atrim=duration=${D},asetpts=PTS-STARTPTS[a${i}]`);
+      chains.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1${tlSpeed ? `,setpts=${round6(1 / tlSpeed)}*(PTS-STARTPTS)` : ''},fps=${cfg.fps},tpad=stop_mode=clone:stop_duration=${D},trim=duration=${D},setpts=PTS-STARTPTS${wm}[v${i}]`);
+      if (cfg.audio !== 'none') chains.push(audioFor[i] ? `[${i}:a:0]aresample=48000,aformat=channel_layouts=stereo${tlSpeed ? `,${atempoChain(tlSpeed)}` : ''},apad,atrim=duration=${D},asetpts=PTS-STARTPTS[a${i}]` : `anullsrc=r=48000:cl=stereo,atrim=duration=${D},asetpts=PTS-STARTPTS[a${i}]`);
     });
     const withA = cfg.audio !== 'none';
     chains.push(`${used.map((_, i) => `[v${i}]${withA ? `[a${i}]` : ''}`).join('')}concat=n=${used.length}:v=1:a=${withA ? 1 : 0}[v]${withA ? '[a]' : ''}`);

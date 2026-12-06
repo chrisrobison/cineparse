@@ -11,7 +11,7 @@ import { csvCell } from '../exporters/csv.js';
 import { selectShots, filterFrom } from '../util/selection.js';
 import { round6 } from '../util/time.js';
 import { requireAsset, LOCATION_TYPES } from '../semantic/catalog.js';
-import { getProfile, fitPrompt, nearestAspect, sourceAspect, planDuration, NEGATIVE_KEY } from './profiles.js';
+import { getProfile, fitPrompt, nearestAspect, sourceAspect, planDuration, NEGATIVE_KEY, BUILTIN_PROFILES, customProfiles, profileExists } from './profiles.js';
 import { activeStyleId, resolveStyle, styleForShot } from './styles.js';
 import { KINDS, KIND_NAMES, RECIPE_VERSION, buildComponents, syncComponents, overlay, componentViews } from './components.js';
 import { shotData } from './shotdata.js';
@@ -142,9 +142,10 @@ export function upsertMachineVersion(project, { type, id: targetId, kind, profil
   return { id: pid, version: v, action: 'review' };
 }
 
-export function promptView(project, r, { versions = false, refs = false } = {}) {
+export function promptView(project, r, { versions = false, refs = false, profiles = null } = {}) {
   const meta = unj(r.meta, {});
   const out = {
+    orphaned: !(profiles ? profiles.has(r.profile_id) : profileExists(project, r.profile_id)),
     id: r.id, version: r.version, target_type: r.target_type, target_id: r.target_id, kind: r.kind, profile_id: r.profile_id, style_id: r.style_id, style_version: r.style_version,
     status: r.status, author: r.author, active: !!r.active, needs_review: !!r.needs_review, parent_version: r.parent_version, text: r.text, negative_text: r.negative_text ?? '',
     chars: r.text.length, components_hash: r.components_hash, meta, created_at: r.created_at,
@@ -167,9 +168,11 @@ export function listPrompts(project, q = {}) {
   if (q.needs_review != null) w.push(`(SELECT COUNT(*) FROM prompts x WHERE x.id=p.id AND x.needs_review=1)${String(q.needs_review) === 'true' ? '>0' : '=0'}`);
   let rows = project.db.all(`SELECT p.* FROM prompts p ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY p.target_type DESC, p.target_id, p.kind`, ...a);
   if (q.shotIds) { const set = new Set(q.shotIds); rows = rows.filter((r) => r.target_type === 'asset' || set.has(r.target_id)); if (q.shots_only) rows = rows.filter((r) => r.target_type === 'shot'); }
+  const profiles = new Set([...BUILTIN_PROFILES.map((x) => x.id), ...Object.keys(customProfiles(project))]);
+  if (q.orphaned != null) rows = rows.filter((r) => !profiles.has(r.profile_id) === (String(q.orphaned) === 'true'));
   const total = rows.length;
   const limit = Math.min(Number(q.limit) || 1000, 5000), offset = Number(q.offset) || 0;
-  return { total, limit, offset, prompts: rows.slice(offset, offset + limit).map((r) => promptView(project, r)) };
+  return { total, limit, offset, prompts: rows.slice(offset, offset + limit).map((r) => promptView(project, r, { profiles })) };
 }
 
 // ---------------------------------------------------------------- generation

@@ -3,6 +3,7 @@
 // Also: prompt fitting (priority-ordered truncation with a record of what was dropped) and aspect/duration derivation.
 import { badRequest, notFound } from '../util/errors.js';
 import { round6 } from '../util/time.js';
+import { j, unj } from '../db/db.js';
 
 export const COMPONENTS = ['style', 'location', 'characters', 'wardrobe', 'composition', 'action', 'camera_movement', 'lighting', 'continuity'];
 /** pseudo component appended to the text when the profile has no negative-prompt field */
@@ -115,9 +116,25 @@ export function removeProfile(project, id) {
   const s = project.settings();
   s.production = { ...(s.production ?? {}), profiles: cur };
   project.db.run('UPDATE project SET settings=?, updated_at=?', JSON.stringify(s), new Date().toISOString());
+  const orphaned = orphanPrompts(project, id);
   project.emit('profiles.changed', { id, removed: true });
-  return { removed: id };
+  if (orphaned.length) project.emit('prompts.stale', { count: orphaned.length, ids: orphaned.slice(0, 200) });
+  return { removed: id, orphaned_prompts: orphaned };
 }
+/** prompts built for a profile that no longer exists are ORPHANED: their active version turns stale (reason recorded, nothing is deleted or reassigned);
+ *  promptView reports `orphaned: true` for as long as the profile is missing. Returns the affected prompt ids. */
+function orphanPrompts(project, profileId) {
+  const reason = `profile ${profileId} was deleted`, at = new Date().toISOString(), ids = new Set();
+  for (const r of project.db.all('SELECT * FROM prompts WHERE profile_id=?', profileId)) {
+    if (!r.active) continue;
+    ids.add(r.id);
+    const meta = unj(r.meta, {});
+    const stale = r.status === 'stale' ? { ...meta.stale, reasons: [...new Set([...(meta.stale?.reasons ?? []), reason])] } : { was: r.status === 'approved' ? 'approved' : r.author, at, reasons: [reason] };
+    project.db.run(`UPDATE prompts SET status='stale', meta=? WHERE id=? AND version=?`, j({ ...meta, stale }), r.id, r.version);
+  }
+  return [...ids];
+}
+export function profileExists(project, id) { return BUILTIN.has(id) || !!customProfiles(project)[id]; }
 
 // ---------------------------------------------------------------- aspect / duration
 const ratioOf = (s) => { const m = ASPECT_RE.exec(s); return Number(m[1]) / Number(m[2]); };

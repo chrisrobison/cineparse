@@ -1,7 +1,7 @@
 import { VsElement } from '../util/element.js';
 import { esc } from '../util/dom.js';
 import { api } from '../api.js';
-import { state, toast, bus, prefs } from '../store.js';
+import { state, toast, bus, prefs, setRouteTake } from '../store.js';
 import { prod, shotStatus, loadTakes, promptsOf, KIND_LABEL, runJob } from '../prod.js';
 import { dialog, confirmDialog, formDialog, pickFile, openLightbox } from '../ui.js';
 import { chooseSource, importMedia } from '../util/import-media.js';
@@ -26,6 +26,7 @@ class VsTakesPanel extends VsElement {
     this.body = this.querySelector('.tk-body');
     ['prod:takes', 'prod:prompts'].forEach((t) => this.sub(t, () => this.paint()));
     this.sub('prod:seltake', () => this.paintSel());
+    this.sub('route', () => { if (state.route.takeId && state.route.shotId === this.shotId) this.paint(); });
     this.listen(this, 'click', (e) => this.click(e));
     const tk = this.querySelector('.tk');
     this.listen(tk, 'dragenter', (e) => { if (!this.hasFiles(e)) return; e.preventDefault(); this.dragDepth++; this.querySelector('.tk-drop').hidden = false; });
@@ -47,6 +48,8 @@ class VsTakesPanel extends VsElement {
     const ts = this.takes;
     this.querySelector('.tk-n').textContent = ts.length ? `(${ts.length}${ts.some((t) => t.chosen) ? ', chosen: ' + ts.filter((t) => t.chosen).map((t) => `${t.kind} #${t.take_no}`).join(', ') : ''})` : '';
     // default selection for compare: chosen video, else first video, else first take
+    const routed = state.route.page === 'production' && state.route.shotId === this.shotId ? state.route.takeId : null;   // #/project/x/production/<shot>/<take>[/wipe]
+    if (routed && prod.takesLoaded) { const rt = ts.find((t) => t.id === routed && t.media); if (rt && sel.takeId !== rt.id) { sel.takeId = rt.id; bus.emit('prod:seltake'); } else if (!rt && ts.length) setRouteTake(null); }
     if (!ts.find((t) => t.id === sel.takeId)) { const remembered = (prefs.get('prodTakes') || {})[this.shotId]; const d = ts.find((t) => t.id === remembered && t.media) || ts.find((t) => t.chosen && t.kind === 'video') || ts.find((t) => t.kind === 'video' && t.media) || ts.find((t) => t.media) || null; sel.takeId = d?.id || null; bus.emit('prod:seltake'); }
     if (!prod.takesLoaded) { this.body.innerHTML = '<div class="skeleton" style="height:90px"></div>'; return; }
     if (!ts.length) { this.body.innerHTML = `<div class="empty-card tk-empty"><h3>No takes yet</h3><p>Copy a prompt into your image or video generator, then import the result here as a take. Drag a file onto this panel, or use <b>Import media…</b>.</p><button class="btn btn-primary" data-a="import">Import a generated clip…</button></div>`; return; }
@@ -85,7 +88,7 @@ class VsTakesPanel extends VsElement {
     if (act === 'pending') return this.newPending();
     const t = card && this.takes.find((x) => x.id === card.dataset.id); if (!t) return;
     switch (act) {
-      case 'select': sel.takeId = t.id; rememberTake(this.shotId, t.id); bus.emit('prod:seltake'); if (t.media?.media_type === 'image') openLightbox([{ url: t.media.url, caption: `Take #${t.take_no}` }], 0); return;
+      case 'select': sel.takeId = t.id; rememberTake(this.shotId, t.id); setRouteTake(t.id); bus.emit('prod:seltake'); if (t.media?.media_type === 'image') openLightbox([{ url: t.media.url, caption: `Take #${t.take_no}` }], 0); return;
       case 'choose': return this.op(() => api.takeOp(slug, t.id, 'choose'), `Take #${t.take_no} chosen`);
       case 'unchoose': return this.op(() => api.takeOp(slug, t.id, 'unchoose'), 'Choice removed');
       case 'reject': { const v = await formDialog({ title: `Reject take #${t.take_no}?`, fields: [{ name: 'note', label: 'Why (optional)', type: 'textarea', rows: 2 }], okLabel: 'Reject' }); if (!v) return; return this.op(() => api.takeOp(slug, t.id, 'reject', { note: v.note || undefined }), 'Rejected'); }

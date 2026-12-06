@@ -1,7 +1,7 @@
 import { VsElement } from '../util/element.js';
 import { esc, icon } from '../util/dom.js';
 import { api } from '../api.js';
-import { state, bus, prefs, toast, source, selectedShot } from '../store.js';
+import { state, bus, prefs, toast, source, selectedShot, setRouteTake, CMP_MODES } from '../store.js';
 import { prod, runJob, jobError } from '../prod.js';
 import { sel, rememberTake } from './vs-takes-panel.js';
 import { formDialog } from '../ui.js';
@@ -12,18 +12,19 @@ const playable = (m) => (m.vcodec && !BROWSER_VCODEC.has(m.vcodec) && m.proxy_ur
 /** Original segment vs a take: synchronized play/pause/seek, speed-ratio info, wipe overlay, and a server-rendered comparison video. */
 class VsComparePanel extends VsElement {
   init() {
-    this.shotId = null; this.cmp = null; this.mode = prefs.get('cmpMode') || 'side'; this.sync = prefs.get('cmpSync') || 'same'; this.renders = new Map(); this.rate = 1;
+    this.shotId = null; this.cmp = null; this.mode = (CMP_MODES.includes(state.route.cmpMode) && state.route.cmpMode) || prefs.get('cmpMode') || 'side'; this.sync = prefs.get('cmpSync') || 'same'; this.renders = new Map(); this.rate = 1;
     this.innerHTML = `<section class="cmp3" aria-label="Compare original and take">
       <div class="tk-head"><h3>Compare</h3><span class="grow"></span>
         <label class="inl">Take <select class="c-take" aria-label="Take to compare"></select></label>
         <div class="seg seg-sm" role="group" aria-label="Compare mode"><button data-mode="side">Side by side</button><button data-mode="wipe">Wipe</button></div></div>
       <div class="cmp3-body"></div></section>`;
     this.body = this.querySelector('.cmp3-body');
-    this.listen(this.querySelector('.c-take'), 'change', (e) => { sel.takeId = e.target.value; rememberTake(this.shotId, sel.takeId); bus.emit('prod:seltake'); });
+    this.listen(this.querySelector('.c-take'), 'change', (e) => { sel.takeId = e.target.value; rememberTake(this.shotId, sel.takeId); setRouteTake(sel.takeId); bus.emit('prod:seltake'); });
     this.listen(this, 'click', (e) => this.click(e));
     this.listen(this, 'input', (e) => { if (e.target.matches('.c-scrub')) this.seekRel((e.target.value / 1000) * this.origDur()); if (e.target.matches('.c-wipe')) this.setWipe(e.target.value); });
     this.listen(this, 'change', (e) => { if (e.target.matches('.c-sync')) { this.sync = e.target.value; prefs.set('cmpSync', this.sync); this.paintInfo(); } if (e.target.matches('.c-rate')) { this.rate = Number(e.target.value); this.applyRate(); } });
     this.sub('prod:seltake', () => this.build());
+    this.sub('route', () => { const m = state.route.cmpMode; if (m && m !== this.mode) { this.mode = m; this.build(); } });
     this.sub('prod:takes', () => this.load());
     this.sub('selection', () => this.pause());
     this.sub('player:cmd', (c) => { if (c.cmd === 'pause') this.pause(); });
@@ -142,7 +143,7 @@ class VsComparePanel extends VsElement {
       ${r ? `<video class="cmp3-result" controls preload="metadata" src="${esc(r.url)}" ${r.poster_url ? `poster="${esc(r.poster_url)}"` : ''}></video><div class="small dim">${r.width}x${r.height}, ${r.duration?.toFixed(2)} s, fit ${esc(r.fit)}${r.cached ? ' (cached: same inputs as an earlier render)' : ''} &middot; <a href="${esc(r.url)}" download>download</a></div>` : '<p class="dim small">Not rendered yet. Rendering needs ffmpeg and takes a few seconds.</p>'}</div>`;
   }
   async click(e) {
-    const mode = e.target.closest('[data-mode]'); if (mode && mode.closest('.seg')) { this.mode = mode.dataset.mode; prefs.set('cmpMode', this.mode); this.pause(); this.build(); return; }
+    const mode = e.target.closest('[data-mode]'); if (mode && mode.closest('.seg')) { this.mode = mode.dataset.mode; prefs.set('cmpMode', this.mode); if (sel.takeId) setRouteTake(sel.takeId, this.mode); this.pause(); this.build(); return; }
     if (e.target.closest('.c-play')) return this.toggle();
     if (e.target.closest('[data-a=render]')) return this.render();
   }

@@ -48,3 +48,5 @@ import './components/vs-prod-pipeline.js';
 import './components/vs-app.js';
 
 window.addEventListener('unhandledrejection', (e) => console.error('Unhandled rejection:', e.reason));
+import { watchFieldNames } from './util/field-names.js';
+watchFieldNames();

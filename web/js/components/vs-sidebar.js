@@ -17,14 +17,14 @@ const count = (k) => {
     case 'scenes': return sem.scenesLoaded ? sem.scenes.length : null;
     case 'dialogue': return sem.linesLoaded ? sem.lines.length : null;
     case 'prompts': return prod.promptsLoaded ? prod.prompts.length : null;
-    case 'media': return prod.takesLoaded ? prod.takes.length : null;
+    case 'media': return prod.status ? prod.status.media : null;   // media FILES (one file can be several takes); takes are in the tooltip and on the page
     case 'cont': return prod.continuityLoaded ? (prod.continuity?.summary?.warnings ?? 0) : null;
     default: return sem.assetsLoaded ? assetCount(PAGE_TYPES[k]) : null;
   }
 };
 
 class VsSidebar extends VsElement {
-  init() { ['project', 'route', 'shots', 'sem:scenes', 'sem:assets', 'sem:dialogue', 'sem:proposals', 'prod:prompts', 'prod:takes', 'prod:continuity'].forEach((t) => this.sub(t, () => this.render())); }
+  init() { ['project', 'route', 'shots', 'sem:scenes', 'sem:assets', 'sem:dialogue', 'sem:proposals', 'prod:prompts', 'prod:takes', 'prod:status', 'prod:continuity'].forEach((t) => this.sub(t, () => this.render())); }
   render() {
     if (!state.slug) { this.innerHTML = ''; return; }
     const slug = encodeURIComponent(state.slug);
@@ -33,7 +33,7 @@ class VsSidebar extends VsElement {
       const active = state.route.page === id;
       let b = '';
       if (badge === 'P3') b = '<span class="nav-phase" title="Available in Phase 3">P3</span>';
-      else if (badge) { const n = count(badge); b = `<span class="nav-count ${n === 0 ? 'zero' : ''}" ${n == null ? 'aria-hidden="true"' : ''}>${n ?? ''}</span>`; }
+      else if (badge) { const n = count(badge); const tip = badge === 'media' && n != null ? ` title="${n} media file${n === 1 ? '' : 's'} (${prod.takes.length} take${prod.takes.length === 1 ? '' : 's'} on shots)"` : ''; b = `<span class="nav-count ${n === 0 ? 'zero' : ''}" ${n == null ? 'aria-hidden="true"' : ''}${tip}>${n ?? ''}</span>`; }
       const extra = id === 'characters' && sem.proposals.length ? ` title="${sem.proposals.length} open merge proposal(s)"` : '';
       return `<a class="nav-item ${active ? 'active' : ''}" href="#/project/${slug}/${id}" ${active ? 'aria-current="page"' : ''}${extra}><span>${label}</span>${b}</a>`;
     }).join('')}</div>`).join('');

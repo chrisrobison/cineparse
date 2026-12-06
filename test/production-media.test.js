@@ -333,3 +333,115 @@ test('CLI: styles / adapt / prompts / continuity / storyboard / media / profiles
     r = await cli('help'); assert.match(r.out, /prompts generate/); assert.doesNotMatch(r.out, /NOT IMPLEMENTED: prompts/);
   } finally { console.log = ol; console.error = oe; }
 });
+
+// ---------------------------------------------------------------- tidy-up after the Phase 3 browser check
+test('prompt link: import (path + upload) and PUT persist prompt_id/prompt_version on the media; reference prompts of characters and locations; duplicates get the link', async () => {
+  const assets = (await api('GET', `${P()}/catalog/assets`)).json.assets;
+  const char = assets.find((a) => a.type === 'character'), loc = assets.find((a) => a.type === 'location');
+  const prompts = (await api('GET', `${P()}/prompts?target_type=asset`)).json.prompts;
+  const cRef = prompts.find((p) => p.target_id === char.id && p.kind === 'character_reference_image');
+  const cTurn = prompts.find((p) => p.target_id === char.id && p.kind === 'character_turnaround_sheet');
+  const lEst = prompts.find((p) => p.target_id === loc.id && p.kind === 'location_establishing_image');
+  assert.ok(cRef && cTurn && lEst, 'asset prompts exist');
+  const mk = async (name, size) => { const f = join(dir, name); await ff(['-f', 'lavfi', '-i', `testsrc2=s=${size}`, '-frames:v', '1', f]); return f; };
+  // character reference prompt via the server-path route
+  const a = await api('POST', `${P()}/media/import`, { path: await mk('cref.png', '200x150'), asset_id: char.id, prompt_id: cRef.id, prompt_version: cRef.version, role: 'reference' });
+  assert.equal(a.status, 201, a.text);
+  assert.equal(a.json.media.prompt_id, cRef.id); assert.equal(a.json.media.prompt_version, cRef.version); assert.equal(a.json.media.kind, 'character_ref');
+  assert.equal(a.json.reference.prompt_id, cRef.id, 'the canon reference reports the prompt that produced it');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'projects', slug, 'generated', a.json.media.id, 'sidecar.json'), 'utf8')).prompt_id, cRef.id);
+  assert.equal((await api('GET', `${P()}/media/${a.json.media.id}`)).json.media.prompt_id, cRef.id);
+  // turnaround prompt, version omitted -> the active version is recorded; browser upload route (query string)
+  const up = await api('POST', `${P()}/media/upload?filename=turn.png&asset_id=${char.id}&role=turnaround&prompt_id=${cTurn.id}&prompt_version=${cTurn.version}`, null, { raw: readFileSync(await mk('turn.png', '210x150')) });
+  assert.equal(up.status, 201, up.text); assert.equal(up.json.media.prompt_id, cTurn.id); assert.equal(up.json.media.kind, 'turnaround'); assert.equal(up.json.reference.role, 'turnaround');
+  // location establishing prompt, no version given
+  const l = await api('POST', `${P()}/media/import`, { path: await mk('lest.png', '220x150'), asset_id: loc.id, prompt_id: lEst.id });
+  assert.equal(l.json.media.prompt_id, lEst.id); assert.equal(l.json.media.prompt_version, lEst.version); assert.equal(l.json.media.kind, 'location_ref');
+  // unknown prompt / version refused, nothing imported
+  assert.equal((await api('POST', `${P()}/media/import`, { path: await mk('bad.png', '230x150'), asset_id: char.id, prompt_id: 'prompt_nope' })).status, 400);
+  assert.equal((await api('POST', `${P()}/media/import`, { path: join(dir, 'bad.png'), asset_id: char.id, prompt_id: cRef.id, prompt_version: 99 })).status, 400);
+  // a duplicate file imported again WITH a prompt records the link on the existing media (this was the "prompt_id: null" report: the media row had no link)
+  const plain = await api('POST', `${P()}/media/import`, { path: join(dir, 'bad.png'), asset_id: char.id });
+  assert.equal(plain.json.media.prompt_id, null);
+  const dup = await api('POST', `${P()}/media/import`, { path: join(dir, 'bad.png'), asset_id: char.id, prompt_id: cRef.id, prompt_version: cRef.version });
+  assert.equal(dup.json.duplicate, true); assert.equal(dup.json.media.prompt_id, cRef.id);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'projects', slug, 'generated', dup.json.media.id, 'sidecar.json'), 'utf8')).prompt_id, cRef.id, 'sidecar follows');
+  // PUT /media/:id sets and clears
+  assert.equal((await api('PUT', `${P()}/media/${dup.json.media.id}`, { prompt_id: cTurn.id })).json.media.prompt_id, cTurn.id);
+  assert.equal((await api('PUT', `${P()}/media/${dup.json.media.id}`, { prompt_id: null })).json.media.prompt_id, null);
+  assert.equal((await api('PUT', `${P()}/media/${dup.json.media.id}`, { prompt_id: 'prompt_nope' })).status, 400);
+  assert.equal((await api('PUT', `${P()}/media/${dup.json.media.id}`, {})).status, 400);
+  assert.equal((await api('PUT', `${P()}/media/media_9999`, { prompt_id: null })).status, 404);
+  // shot take: link persisted on the take through import and through PUT
+  const sp = (await api('GET', `${P()}/prompts?target=shot_0004&kind=shot_keyframe`)).json.prompts[0];
+  const tk = await api('POST', `${P()}/media/import`, { path: await mk('shotimg.png', '240x150'), shot_id: 'shot_0004', prompt_id: sp.id, prompt_version: sp.version, status: 'pending' });
+  assert.equal(tk.json.take.prompt_id, sp.id); assert.equal(tk.json.take.prompt_version, sp.version); assert.equal(tk.json.take.prompt_text, sp.text); assert.equal(tk.json.take.status, 'pending');
+  for (const [i, [st, nm]] of [['approved', 'st1.png'], ['rejected', 'st2.png'], ['generated', 'st3.png']].entries()) {
+    const r = await api('POST', `${P()}/media/import`, { path: await mk(nm, `${250 + i * 10}x150`), shot_id: 'shot_0004', status: st });
+    assert.equal(r.json.take.status, st, `initial status ${st}`);
+  }
+  assert.equal((await api('POST', `${P()}/media/import`, { path: await mk('st4.png', '300x150'), shot_id: 'shot_0004', status: 'bogus' })).status, 400);
+  assert.equal((await api('PUT', `${P()}/takes/${tk.json.take.id}`, { prompt_id: null })).json.take.prompt_id, null);
+  assert.equal((await api('PUT', `${P()}/takes/${tk.json.take.id}`, { prompt_id: sp.id, prompt_version: sp.version })).json.take.prompt_id, sp.id);
+});
+
+test('assembly fit: hold pads a short take, trim never pads (flags it), speed retimes to the shot duration, natural keeps the take length (ffprobe)', async () => {
+  const w = new Workspace(join(dir, 'projects')).open(slug);
+  const last = () => JSON.parse(w.db.get(`SELECT output FROM stage_runs WHERE stage='assembly_preview' ORDER BY id DESC LIMIT 1`).output);
+  const shot = w.db.get('SELECT duration FROM shots WHERE id=?', 'shot_0002').duration;   // ~1.2 s
+  await ff(['-f', 'lavfi', '-t', '0.6', '-i', 'testsrc2=s=320x240:r=24', '-f', 'lavfi', '-t', '0.6', '-i', 'sine=f=330:r=16000', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(dir, 'short.mp4')]);
+  await ff(['-f', 'lavfi', '-t', '2.4', '-i', 'testsrc2=s=320x240:r=24', '-f', 'lavfi', '-t', '2.4', '-i', 'sine=f=550:r=16000', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(dir, 'long.mp4')]);
+  const sh = await api('POST', `${P()}/media/import`, { path: join(dir, 'short.mp4'), shot_id: 'shot_0002' }); await api('POST', `${P()}/takes/${sh.json.take.id}/choose`);
+  const lo = await api('POST', `${P()}/media/import`, { path: join(dir, 'long.mp4'), shot_id: 'shot_0003' }); await api('POST', `${P()}/takes/${lo.json.take.id}/choose`);
+  const run = async (fit, name) => { await job(`${P()}/assemble/preview`, { shot_ids: ['shot_0002', 'shot_0003'], fit, height: 120, watermark: false, audio: 'takes', name, force: true }); const o = last(); return { o, pr: await probe(join(dir, 'projects', slug, o.rel)) }; };
+  const s3 = w.db.get('SELECT duration FROM shots WHERE id=?', 'shot_0003').duration;
+  const hold = await run('hold', 'f_hold');
+  assert.ok(Math.abs(hold.pr.dur - (shot + s3)) < 0.25, `hold ${hold.pr.dur}`); assert.match(hold.o.timeline[0].note, /held/); assert.match(hold.o.timeline[1].note, /trimmed/); assert.deepEqual(hold.o.short_shots, []);
+  const trim = await run('trim', 'f_trim');
+  assert.ok(Math.abs(trim.pr.dur - (0.6 + s3)) < 0.25, `trim: the short take is NOT padded: ${trim.pr.dur}`);
+  assert.equal(trim.o.timeline[0].short, true); assert.match(trim.o.timeline[0].note, /SHORT/); assert.deepEqual(trim.o.short_shots, ['shot_0002']); assert.match(trim.o.timeline[1].note, /trimmed/);
+  assert.ok(trim.pr.dur < hold.pr.dur - 0.4, 'hold and trim differ');
+  const speed = await run('speed', 'f_speed');
+  assert.ok(Math.abs(speed.pr.dur - (shot + s3)) < 0.25, `speed total ${speed.pr.dur}`); assert.ok(Math.abs(speed.o.timeline[0].speed - 0.6 / shot) < 0.01 && speed.o.timeline[1].speed > 1.5);
+  assert.match(speed.o.timeline[0].note, /retimed/); assert.ok(speed.pr.a, 'audio is retimed too');
+  const nat = await run('natural', 'f_nat');
+  assert.ok(Math.abs(nat.pr.dur - (0.6 + 2.4)) < 0.3, `natural ${nat.pr.dur}`);
+  await api('POST', `${P()}/assemble/preview`, { shot_ids: ['shot_0002'], fit: 'stretch' }); await waitIdle();
+  assert.match(w.db.get(`SELECT error FROM stage_runs WHERE stage='assembly_preview' ORDER BY id DESC LIMIT 1`).error, /fit must be hold\|trim\|speed\|natural/);
+  assert.equal((await api('PUT', `${P()}/config`, { assembly: { fit: 'stretch' } })).status, 400);
+  assert.equal((await api('PUT', `${P()}/config`, { assembly: { fit: 'speed', missing: 'placeholder', audio: 'original' } })).status, 200);
+  await api('PUT', `${P()}/config`, { assembly: { fit: 'hold', missing: 'skip', audio: 'none' } });
+});
+
+test('deleting a profile orphans its prompts (stale + reason, kept), shown by ?orphaned=, status and promptView; restoring the profile clears it; adapt step is recorded as a stage run', async () => {
+  assert.equal((await api('POST', `${P()}/profiles`, { id: 'gone-prof', max_prompt_chars: 600, media: 'image' })).status, 201);
+  const g = await api('POST', `${P()}/prompts/generate`, { kinds: ['shot_keyframe'], shot_ids: ['shot_0001'], profile_id: 'gone-prof' });
+  assert.ok(g.status < 300, g.text); await waitIdle();
+  const mine = (await api('GET', `${P()}/prompts?profile=gone-prof`)).json.prompts;
+  assert.ok(mine.length >= 1, 'prompt built with the custom profile'); assert.equal(mine[0].orphaned, false);
+  const before = (await api('GET', `${P()}/production/status`)).json.prompts.orphaned;
+  const del = (await api('DELETE', `${P()}/profiles/gone-prof`)).json;
+  assert.deepEqual(del.orphaned_prompts, mine.map((x) => x.id));
+  const o = (await api('GET', `${P()}/prompts?orphaned=true`)).json; assert.deepEqual(o.prompts.map((x) => x.id), mine.map((x) => x.id));
+  assert.equal(o.prompts[0].orphaned, true); assert.equal(o.prompts[0].status, 'stale'); assert.match(o.prompts[0].meta.stale.reasons[0], /profile gone-prof was deleted/);
+  assert.ok(o.prompts[0].text.length > 0, 'the text is kept');
+  assert.equal((await api('GET', `${P()}/prompts?orphaned=false&profile=gone-prof`)).json.total, 0);
+  assert.equal((await api('GET', `${P()}/production/status`)).json.prompts.orphaned, before + mine.length);
+  assert.equal((await api('POST', `${P()}/prompts/${mine[0].id}/approve`)).status, 409, 'stale prompts cannot be approved');
+  assert.equal((await api('POST', `${P()}/prompts/check-stale`, {})).status, 200);
+  assert.equal((await api('GET', `${P()}/prompts?orphaned=true`)).json.total, mine.length, 'still orphaned after a stale check');
+  // the same profile id coming back un-orphans the prompt
+  assert.equal((await api('POST', `${P()}/profiles`, { id: 'gone-prof', max_prompt_chars: 600, media: 'image' })).status, 201);
+  assert.equal((await api('GET', `${P()}/prompts?orphaned=true`)).json.total, before);
+  // the template adapt step is a stage run (the Overview reads it): succeeded when it wrote something, cached when nothing changed
+  const w = new Workspace(join(dir, 'projects')).open(slug);
+  w.db.run(`DELETE FROM stage_runs WHERE stage='adaptations_generate'`);
+  w.db.run('DELETE FROM asset_adaptations');
+  const r1 = (await api('POST', `${P()}/adaptations/generate`, {})).json; assert.ok(r1.stored >= 1);
+  const row1 = w.db.get(`SELECT status,message,output FROM stage_runs WHERE stage='adaptations_generate' ORDER BY id DESC LIMIT 1`);
+  assert.equal(row1.status, 'succeeded'); assert.match(row1.message, /template adaptations \(no AI\): \d+ written/); assert.equal(JSON.parse(row1.output).template, true);
+  await api('POST', `${P()}/adaptations/generate`, {});
+  const row2 = w.db.get(`SELECT status,message,output FROM stage_runs WHERE stage='adaptations_generate' ORDER BY id DESC LIMIT 1`);
+  assert.equal(row2.status, 'cached'); assert.equal(JSON.parse(row2.output).cached, true);
+  const runs = (await api('GET', `${P()}/stage-runs?stage=adaptations_generate`)).json.runs; assert.equal(runs[0].status, 'cached');
+});

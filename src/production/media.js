@@ -17,6 +17,7 @@ const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.t
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi']);
 export const TAKE_STATUSES = ['pending', 'generated', 'approved', 'rejected'];
 const FLOW = { pending: ['generated', 'rejected'], generated: ['approved', 'rejected', 'pending'], approved: ['generated', 'rejected'], rejected: ['generated', 'pending'] };
+const ASSET_PROMPT_MEDIA_KIND = { character_reference_image: 'character_ref', character_turnaround_sheet: 'turnaround', location_establishing_image: 'location_ref' };
 export const MEDIA_KINDS = ['keyframe', 'video', 'character_ref', 'turnaround', 'location_ref', 'other'];
 /** Phase 4 interface (NOT implemented): a generator turns a prompt row (+ reference images) into media files that are then imported like any other file. */
 export const GENERATORS = { implemented: false, interface: 'generate({ prompt, reference_images, settings }) -> { files: [path], generator, model, seed, settings }', note: 'Phase 4: not implemented. Generate elsewhere and import the result with `media import`.' };
@@ -29,12 +30,39 @@ export function mediaView(project, m) {
   if (!m) return null;
   return { id: m.id, kind: m.kind, media_type: m.media_type, path: m.path, url: url(project, m.path), original_name: m.original_name, size_bytes: m.size_bytes, hash: m.hash, mime: m.mime,
     width: m.width, height: m.height, duration: m.duration, fps: m.fps, vcodec: m.vcodec, acodec: m.acodec, has_audio: !!m.has_audio,
-    thumb_url: url(project, m.thumb_path), poster_url: url(project, m.poster_path), proxy_url: url(project, m.proxy_path), asset_id: m.asset_id, sidecar: unj(m.sidecar), created_at: m.created_at };
+    thumb_url: url(project, m.thumb_path), poster_url: url(project, m.poster_path), proxy_url: url(project, m.proxy_path), asset_id: m.asset_id, prompt_id: m.prompt_id ?? null, prompt_version: m.prompt_version ?? null, sidecar: unj(m.sidecar), created_at: m.created_at };
 }
 export function takeView(project, t) {
   const m = t.media_id ? project.db.get('SELECT * FROM media WHERE id=?', t.media_id) : null;
   return { id: t.id, shot_id: t.shot_id, take_no: t.take_no, kind: t.kind, status: t.status, chosen: !!t.chosen, rating: t.rating, notes: t.notes, continuity_notes: t.continuity_notes,
     prompt_id: t.prompt_id, prompt_version: t.prompt_version, prompt_text: t.prompt_text, generator: t.generator, model: t.model, seed: t.seed, settings: unj(t.settings), media: mediaView(project, m), created_at: t.created_at, updated_at: t.updated_at };
+}
+/** resolve a prompt link: { id, version, text } for an existing prompt (active version when none given); throws BAD_REQUEST when it does not exist */
+export function resolvePromptRef(project, prompt_id, prompt_version) {
+  if (typeof prompt_id !== 'string' || !prompt_id) throw badRequest('prompt_id must be a string');
+  if (prompt_version != null && !Number.isInteger(Number(prompt_version))) throw badRequest('prompt_version must be an integer');
+  const row = prompt_version != null ? project.db.get('SELECT id, version, text, kind FROM prompts WHERE id=? AND version=?', prompt_id, Number(prompt_version)) : project.db.get('SELECT id, version, text, kind FROM prompts WHERE id=? AND active=1', prompt_id);
+  if (!row) throw badRequest(`prompt ${prompt_id}${prompt_version != null ? ` v${prompt_version}` : ''} not found`);
+  return row;
+}
+/** record (or clear, with ref=null) which prompt produced a media file: DB columns + the media sidecar */
+export function setMediaPrompt(project, mediaId, ref) {
+  const m = project.db.get('SELECT * FROM media WHERE id=?', mediaId);
+  if (!m) throw notFound(`Media ${mediaId}`);
+  project.db.run('UPDATE media SET prompt_id=?, prompt_version=? WHERE id=?', ref?.id ?? null, ref?.version ?? null, mediaId);
+  const sc = unj(m.sidecar);
+  if (sc) {
+    const next = { ...sc, prompt_id: ref?.id ?? null, prompt_version: ref?.version ?? null, prompt_text: ref?.text ?? null };
+    project.db.run('UPDATE media SET sidecar=? WHERE id=?', j(next), mediaId);
+    try { writeFileSync(project.path(dirname(m.path), 'sidecar.json'), JSON.stringify(next, null, 2)); } catch { /* best effort */ }
+  }
+}
+export function updateMedia(project, id, { prompt_id, prompt_version } = {}) {
+  if (!project.db.get('SELECT 1 FROM media WHERE id=?', id)) throw notFound(`Media ${id}`);
+  if (prompt_id === undefined) throw badRequest('nothing to update (prompt_id, prompt_version)');
+  setMediaPrompt(project, id, prompt_id ? resolvePromptRef(project, prompt_id, prompt_version) : null);
+  changed(project, 'media.update', { media_id: id });
+  return getMedia(project, id);
 }
 const takeRow = (project, id) => { const t = project.db.get('SELECT * FROM takes WHERE id=?', id); if (!t) throw notFound(`Take ${id}`); return t; };
 const changed = (project, op, extra = {}) => project.emit('media.changed', { op, ...extra });
@@ -77,6 +105,10 @@ export async function importMedia(project, o = {}, { signal } = {}) {
   if (o.asset_id) o.asset_id = requireAsset(project, o.asset_id).id;
   for (const k of ['generator', 'model', 'seed', 'notes', 'prompt_id', 'prompt_text']) if (o[k] != null && typeof o[k] !== 'string' && typeof o[k] !== 'number') throw badRequest(`${k} must be a string`);
   if (o.rating != null && !(Number.isInteger(o.rating) && o.rating >= 1 && o.rating <= 5)) throw badRequest('rating must be an integer 1-5');
+  const pref = o.prompt_id ? resolvePromptRef(project, o.prompt_id, o.prompt_version) : null;
+  if (pref) { o.prompt_version = pref.version; o.prompt_text ??= pref.text; }
+  // an asset reference made from a reference prompt is filed under the matching media kind
+  if (pref && o.asset_id && !o.shot_id && !o.kind && ASSET_PROMPT_MEDIA_KIND[pref.kind] && IMAGE_EXT.has(ext)) o.kind = ASSET_PROMPT_MEDIA_KIND[pref.kind];
   const hash = await sha256File(o.path);
   let m = project.db.get('SELECT * FROM media WHERE hash=?', hash);
   let duplicate = !!m;
@@ -92,16 +124,18 @@ export async function importMedia(project, o = {}, { signal } = {}) {
     const v = probe.video;
     const row = { id, kind: o.kind ?? (isVideo ? 'video' : 'keyframe'), media_type: isVideo ? 'video' : 'image', path: rel, original_name: basename(o.path), original_path: o.path, size_bytes: statSync(o.path).size, hash,
       mime: isVideo ? `video/${ext.slice(1)}` : `image/${ext.slice(1).replace('jpg', 'jpeg')}`, width: v.display_width, height: v.display_height, duration: isVideo ? probe.duration : null, fps: isVideo ? v.avg_frame_rate : null,
-      vcodec: v.codec, acodec: probe.audio[0]?.codec ?? null, has_audio: probe.audio.length ? 1 : 0, probe: j(probe), asset_id: o.asset_id ?? null };
+      vcodec: v.codec, acodec: probe.audio[0]?.codec ?? null, has_audio: probe.audio.length ? 1 : 0, probe: j(probe), asset_id: o.asset_id ?? null, prompt_id: pref?.id ?? null, prompt_version: pref?.version ?? null };
     if (isVideo && !(row.duration > 0)) throw badRequest('video has no readable duration');
     const der = await makeDerivatives(project, { ...row, probe: row.probe }, cfg, dir, signal);
     const sidecar = redactSecrets({ schema: 'video-studio.media', schema_version: 1, imported_at: now(), original_name: row.original_name, hash, kind: row.kind, media_type: row.media_type, width: row.width, height: row.height, duration: row.duration, fps: row.fps,
       generator: o.generator ?? null, model: o.model ?? null, seed: o.seed ?? null, settings: o.settings ?? null, prompt_id: o.prompt_id ?? null, prompt_version: o.prompt_version ?? null, prompt_text: o.prompt_text ?? null, extra: o.sidecar ?? null });
     writeFileSync(project.path(dir, 'sidecar.json'), JSON.stringify(sidecar, null, 2));
-    project.db.run(`INSERT INTO media(id,kind,media_type,path,original_name,original_path,size_bytes,hash,mime,width,height,duration,fps,vcodec,acodec,has_audio,probe,thumb_path,poster_path,proxy_path,sidecar,asset_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      row.id, row.kind, row.media_type, row.path, row.original_name, row.original_path, row.size_bytes, hash, row.mime, row.width, row.height, row.duration, row.fps, row.vcodec, row.acodec, row.has_audio, row.probe, der.thumb_path ?? null, der.poster_path ?? null, der.proxy_path ?? null, j(sidecar), row.asset_id, now());
+    project.db.run(`INSERT INTO media(id,kind,media_type,path,original_name,original_path,size_bytes,hash,mime,width,height,duration,fps,vcodec,acodec,has_audio,probe,thumb_path,poster_path,proxy_path,sidecar,asset_id,prompt_id,prompt_version,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      row.id, row.kind, row.media_type, row.path, row.original_name, row.original_path, row.size_bytes, hash, row.mime, row.width, row.height, row.duration, row.fps, row.vcodec, row.acodec, row.has_audio, row.probe, der.thumb_path ?? null, der.poster_path ?? null, der.proxy_path ?? null, j(sidecar), row.asset_id, row.prompt_id, row.prompt_version, now());
     m = project.db.get('SELECT * FROM media WHERE id=?', id);
   }
+  // re-importing known content with a prompt link records the link on the existing media (the latest explicit link wins)
+  if (duplicate && pref && (m.prompt_id !== pref.id || m.prompt_version !== pref.version)) { setMediaPrompt(project, m.id, pref); m = project.db.get('SELECT * FROM media WHERE id=?', m.id); }
   const res = { media: mediaView(project, m), duplicate, take: null, reference: null };
   if (o.shot_id) {
     const kind = m.media_type === 'video' ? 'video' : 'keyframe';
@@ -200,9 +234,7 @@ export function updateTake(project, id, { rating, notes, continuity_notes, gener
   if (seed !== undefined) { sets.push('seed=?'); a.push(seed === null || seed === '' ? null : String(seed)); }
   if (prompt_id !== undefined) {
     if (!prompt_id) { sets.push('prompt_id=?', 'prompt_version=?', 'prompt_text=?'); a.push(null, null, null); } else {
-      if (typeof prompt_id !== 'string') throw badRequest('prompt_id must be a string');
-      const row = prompt_version != null ? project.db.get('SELECT version, text FROM prompts WHERE id=? AND version=?', prompt_id, prompt_version) : project.db.get('SELECT version, text FROM prompts WHERE id=? AND active=1', prompt_id);
-      if (!row) throw badRequest(`prompt ${prompt_id}${prompt_version != null ? ` v${prompt_version}` : ''} not found`);
+      const row = resolvePromptRef(project, prompt_id, prompt_version);
       sets.push('prompt_id=?', 'prompt_version=?', 'prompt_text=?'); a.push(prompt_id, row.version, row.text);
     }
   } else if (prompt_version !== undefined) throw badRequest('prompt_version needs prompt_id');

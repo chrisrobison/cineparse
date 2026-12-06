@@ -18,7 +18,7 @@ class Bus {
 export const bus = new Bus();
 
 export const state = {
-  route: { page: 'home', slug: null, shotId: null, entity: null },
+  route: { page: 'home', slug: null, shotId: null, entity: null, takeId: null, cmpMode: null },
   projects: [], projectsLoaded: false,
   slug: null, project: null, sources: [], config: null, caps: null,
   loadingProject: false,
@@ -65,14 +65,25 @@ export function parseHash(h = location.hash) {
   if (parts[0] === 'project' && parts[1]) {
     const page = PAGES.includes(parts[2]) ? parts[2] : 'overview';
     // 4th segment: a shot id on the shots page, an entity (scene / asset id, tab name) on the other pages
-    return { page, slug: parts[1], shotId: SHOT_PAGES.has(page) ? parts[3] || null : null, entity: SHOT_PAGES.has(page) ? null : parts[3] || null };
+    // production: 5th segment = the selected take of the shot, 6th = compare mode (side | wipe), e.g. #/project/x/production/shot_0003/take_0007/wipe
+    const prod = page === 'production' && parts[3];
+    return { page, slug: parts[1], shotId: SHOT_PAGES.has(page) ? parts[3] || null : null, entity: SHOT_PAGES.has(page) ? null : parts[3] || null,
+      takeId: prod ? parts[4] || null : null, cmpMode: prod && parts[4] && CMP_MODES.includes(parts[5]) ? parts[5] : null };
   }
-  return { page: 'home', slug: null, shotId: null, entity: null };
+  return { page: 'home', slug: null, shotId: null, entity: null, takeId: null, cmpMode: null };
 }
-export function buildHash({ page, slug, shotId, entity }) {
+export const CMP_MODES = ['side', 'wipe'];
+export function buildHash({ page, slug, shotId, entity, takeId, cmpMode }) {
   if (!slug) return '#/';
   const tail = SHOT_PAGES.has(page) ? shotId : entity;
-  return `#/project/${encodeURIComponent(slug)}/${page}${tail ? '/' + encodeURIComponent(tail) : ''}`;
+  const take = page === 'production' && shotId && takeId ? `/${encodeURIComponent(takeId)}${cmpMode && cmpMode !== 'side' ? '/' + cmpMode : ''}` : '';
+  return `#/project/${encodeURIComponent(slug)}/${page}${tail ? '/' + encodeURIComponent(tail) : ''}${take}`;
+}
+/** record the take (and compare mode) of the Production page in the URL so a reload or a shared link restores it; replace=history entry */
+export function setRouteTake(takeId, cmpMode = state.route.cmpMode) {
+  if (state.route.page !== 'production') return;
+  state.route = { ...state.route, takeId: takeId || null, cmpMode: takeId ? cmpMode : null };
+  syncHash();
 }
 /** Navigate to an entity (scene id, asset id, tab) on a page; replace=true avoids a history entry. */
 export function goEntity(page, entity, { replace = false } = {}) {
@@ -81,13 +92,13 @@ export function goEntity(page, entity, { replace = false } = {}) {
   if (replace) { history.replaceState(null, '', h); applyRoute(); } else location.hash = h;
 }
 export function navigate(page, slug = state.slug, shotId = undefined) {
-  const next = { page, slug, shotId: shotId === undefined ? (page === 'home' ? null : state.selected) : shotId, entity: null };
+  const next = { page, slug, shotId: shotId === undefined ? (page === 'home' ? null : state.selected) : shotId, entity: null, takeId: page === 'production' && (shotId === undefined || shotId === state.selected) ? state.route.takeId : null, cmpMode: state.route.cmpMode };
   const h = buildHash(next);
   if (location.hash === h) applyRoute(); else location.hash = h;
 }
 function syncHash() {
   if (!state.slug) return;
-  const h = buildHash({ page: state.route.page, slug: state.slug, shotId: state.selected, entity: state.route.entity });
+  const h = buildHash({ page: state.route.page, slug: state.slug, shotId: state.selected, entity: state.route.entity, takeId: state.route.takeId, cmpMode: state.route.cmpMode });
   if (location.hash !== h) history.replaceState(null, '', h);
 }
 
@@ -282,6 +293,7 @@ export function seek(t, origin = 'ui') {
 export function selectShot(id, { mode = 'single', origin = 'ui', seekTo = true } = {}) {
   const sh = state.byId.get(id);
   if (!sh) return;
+  if (origin !== 'route' && id !== state.selected && state.route.takeId) state.route = { ...state.route, takeId: null, cmpMode: null };   // a take belongs to its shot
   if (mode === 'toggle') {
     if (state.multi.has(id) && state.multi.size > 1) state.multi.delete(id); else state.multi.add(id);
     state.selected = id;

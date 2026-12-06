@@ -61,7 +61,9 @@ export function addProductionRoutes({ add, proj, idle, startJob, fsRoots, inRoot
     const p = proj(ctx); const o = b(ctx); const style = o.style_id ?? ST.activeStyleId(p);
     if (o.dry_run === true) return { body: { dry_run: true, style_id: style, estimate: estimateAdapt(p, { styleId: style, ids: o.assets, types: o.types, force: o.force === true }), stage_estimate: estimateStages(p, ['adaptations_generate'], { production: { styleId: style, ids: o.assets, types: o.types } }) } };
     if (o.llm === true) { idle(p); return runJob(p, 'adaptations_generate', 'adaptations_generate', { styleId: style, ids: o.assets, types: o.types, force_llm: o.force === true, allow_unpriced: o.allow_unpriced === true }); }
-    return { body: { style_id: style, ...CA.generateTemplateAdaptations(p, style, { ids: o.assets, types: o.types, force: o.force === true }) } };
+    const r = CA.generateTemplateAdaptations(p, style, { ids: o.assets, types: o.types, force: o.force === true });
+    CA.recordTemplateAdaptRun(p, style, r);   // shown as a stage run (succeeded | cached) on the Overview
+    return { body: { style_id: style, ...r } };
   });
   add('GET', `${assetBase}/references`, async (ctx) => ({ body: { references: CA.listReferences(proj(ctx), ctx.params.id) } }));
   add('POST', `${assetBase}/references`, async (ctx) => ({ status: 201, body: { reference: CA.addReference(proj(ctx), ctx.params.id, b(ctx)) } }));
@@ -150,6 +152,7 @@ export function addProductionRoutes({ add, proj, idle, startJob, fsRoots, inRoot
     return { status: 201, body: await MD.importMedia(p, { ...o, path: real }) };
   });
   add('GET', `${P}/media/:id`, async (ctx) => ({ body: { media: MD.getMedia(proj(ctx), ctx.params.id) } }));
+  add('PUT', `${P}/media/:id`, async (ctx) => ({ body: { media: MD.updateMedia(proj(ctx), ctx.params.id, b(ctx)) } }));
   add('GET', `${P}/media-manifest`, async (ctx) => ({ body: MD.mediaManifest(proj(ctx)) }));
   add('GET', `${P}/shots/:shot/takes`, async (ctx) => ({ body: MD.shotTakes(proj(ctx), ctx.params.shot) }));
   add('POST', `${P}/shots/:shot/takes`, async (ctx) => ({ status: 201, body: { take: MD.createTake(proj(ctx), ctx.params.shot, b(ctx)) } }));
@@ -171,7 +174,7 @@ export function addProductionRoutes({ add, proj, idle, startJob, fsRoots, inRoot
   add('GET', `${P}/production/status`, async (ctx) => {
     const p = proj(ctx);
     const n = (sql, ...a) => p.db.get(sql, ...a).n;
-    return { body: { style: ST.activeStyleId(p), prompts: { active: n('SELECT COUNT(*) n FROM prompts WHERE active=1'), approved: n(`SELECT COUNT(*) n FROM prompts WHERE active=1 AND status='approved'`), stale: n(`SELECT COUNT(*) n FROM prompts WHERE active=1 AND status='stale'`), pending_review: n('SELECT COUNT(DISTINCT id) n FROM prompts WHERE needs_review=1') },
+    return { body: { style: ST.activeStyleId(p), prompts: { active: n('SELECT COUNT(*) n FROM prompts WHERE active=1'), approved: n(`SELECT COUNT(*) n FROM prompts WHERE active=1 AND status='approved'`), stale: n(`SELECT COUNT(*) n FROM prompts WHERE active=1 AND status='stale'`), orphaned: PR.listPrompts(p, { orphaned: 'true' }).total, pending_review: n('SELECT COUNT(DISTINCT id) n FROM prompts WHERE needs_review=1') },
       media: n('SELECT COUNT(*) n FROM media'), takes: { total: n('SELECT COUNT(*) n FROM takes'), chosen: n('SELECT COUNT(*) n FROM takes WHERE chosen=1'), by_status: Object.fromEntries(p.db.all('SELECT status, COUNT(*) n FROM takes GROUP BY status').map((r) => [r.status, r.n])) },
       generators: MD.GENERATORS, export_formats: PRODUCTION_FORMATS } };
   });

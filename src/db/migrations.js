@@ -389,6 +389,15 @@ CREATE TABLE takes (
 CREATE INDEX idx_takes_shot ON takes(shot_id, kind, take_no);
 `,
   },
+  {
+    version: 6,
+    name: 'media_prompt_link',
+    sql: `
+-- which prompt (id + exact version) produced a media file; for reference images of an asset this is the link (assets have no takes)
+ALTER TABLE media ADD COLUMN prompt_id TEXT;
+ALTER TABLE media ADD COLUMN prompt_version INTEGER;
+`,
+  },
 ];
 
 export function migrate(db) {

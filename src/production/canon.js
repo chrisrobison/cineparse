@@ -223,6 +223,16 @@ export function generateTemplateAdaptations(project, styleId, { ids, types, forc
   }
   return out;
 }
+/** the synchronous (template, no AI) adaptation run is recorded as an `adaptations_generate` stage run so the Overview pipeline shows it: succeeded when something was written, cached when nothing changed */
+export function recordTemplateAdaptRun(project, styleId, out) {
+  const cached = !out.stored, ts = now();
+  const message = `template adaptations (no AI): ${out.stored} written, ${out.unchanged} unchanged${out.kept_user ? `, ${out.kept_user} kept (your text)` : ''} of ${out.assets} asset(s)`;
+  const output = { ...out, style_id: styleId, template: true, cached, message };
+  project.db.run(`INSERT INTO stage_runs(stage,scope,stage_version,input_hash,config_hash,model_id,output_hash,deps,status,progress,message,output,attempt,started_at,finished_at) VALUES ('adaptations_generate','',1,?,NULL,NULL,?,'{}',?,1,?,?,1,?,?)`,
+    hashObject({ style: styleId, digest: adaptationDigest(project, styleId) }), hashObject(output), cached ? 'cached' : 'succeeded', message, JSON.stringify(output), ts, ts);
+  project.emit('stage.finished', { stage: 'adaptations_generate', scope: '', output });
+  return output;
+}
 /** adaptation freshness for the assets of a style (for the UI / hashes) */
 export function adaptationDigest(project, styleId) {
   return project.db.all('SELECT asset_id,version,author FROM asset_adaptations WHERE style_id=? AND active=1 ORDER BY asset_id', styleId).map((r) => [r.asset_id, r.version]);
@@ -260,7 +270,8 @@ export function removeWardrobeOverride(project, id) {
 // ---------------------------------------------------------------- canonical references
 const imgExt = (p) => (extname(p).toLowerCase() || '.jpg');
 export function referenceView(project, r) {
-  return { id: r.id, asset_id: r.asset_id, source_type: r.source_type, source_ref: r.source_ref, path: r.path, url: `/media/${project.slug}/${r.path}`, role: r.role, is_primary: !!r.is_primary, wardrobe_asset_id: r.wardrobe_asset_id, note: r.note, created_at: r.created_at };
+  const gen = r.source_type === 'generated' && r.source_ref ? project.db.get('SELECT prompt_id, prompt_version FROM media WHERE id=?', r.source_ref) : null;
+  return { prompt_id: gen?.prompt_id ?? null, prompt_version: gen?.prompt_version ?? null, id: r.id, asset_id: r.asset_id, source_type: r.source_type, source_ref: r.source_ref, path: r.path, url: `/media/${project.slug}/${r.path}`, role: r.role, is_primary: !!r.is_primary, wardrobe_asset_id: r.wardrobe_asset_id, note: r.note, created_at: r.created_at };
 }
 export const listReferences = (project, assetId) => project.db.all('SELECT * FROM canon_references WHERE asset_id=? ORDER BY is_primary DESC, id', resolveId(project, assetId)).map((r) => referenceView(project, r));
 /**

@@ -246,9 +246,9 @@ export function validateSettings(patch) {
   }
   const asm = patch.assembly;
   if (asm) {
-    if (asm.fit != null && !['trim', 'hold', 'speed'].includes(asm.fit)) throw badRequest('assembly.fit must be trim|hold|speed');
-    if (asm.audio != null && !['none', 'takes'].includes(asm.audio)) throw badRequest('assembly.audio must be none|takes');
-    if (asm.missing != null && !['skip', 'black', 'source_frame'].includes(asm.missing)) throw badRequest('assembly.missing must be skip|black|source_frame');
+    if (asm.fit != null && !['hold', 'trim', 'speed', 'natural'].includes(asm.fit)) throw badRequest('assembly.fit must be hold|trim|speed|natural');
+    if (asm.audio != null && !['none', 'takes', 'original'].includes(asm.audio)) throw badRequest('assembly.audio must be none|takes|original');
+    if (asm.missing != null && !['skip', 'original', 'placeholder'].includes(asm.missing)) throw badRequest('assembly.missing must be skip|original|placeholder');
   }
   return patch;
 }

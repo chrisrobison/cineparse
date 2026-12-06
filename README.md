@@ -154,7 +154,7 @@ video-studio media import clip.mp4 --shot shot_0001 --model x ; media choose <ta
 video-studio compare render --shot shot_0001 ; assemble preview --missing original
 video-studio profiles list|add|remove
 ```
-Everything is documented in `docs/API.md` (Phase 3). Prompts are deterministic and editable; edits are sticky; nothing is sent to a provider unless you run `adapt generate --llm` or `prompts polish`. Generator profiles are generic (no vendor limits are claimed): define your generator's limits with `profiles add`.
+Everything is documented in `docs/API.md` (Phase 3). Prompts are deterministic and editable; edits are sticky; nothing is sent to a provider unless you run `adapt generate --llm` or `prompts polish`. Generator profiles are generic (no vendor limits are claimed): define your generator's limits with `profiles add`. Notes: the sidebar "Generated media" count is media FILES (takes are shown on the page); the assembly preview `fit` is `hold` (pad short takes), `trim` (never pad, short takes are flagged), `speed` (retime) or `natural`; deleting a generator profile marks its prompts stale and *orphaned* (filter on the Prompts page); a Production URL such as `#/project/x/production/shot_0004/take_003/wipe` restores the shot, selected take and compare mode on reload.
 
 ## License
 
