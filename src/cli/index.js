@@ -10,12 +10,13 @@ import { capabilities } from '../ffmpeg.js';
 import { DEFAULT_PIPELINE, AI_STAGES } from '../stages/index.js';
 import { runSemantic, SEMANTIC_COMMANDS, printEstimate } from './semantic.js';
 import { runProduction, PRODUCTION_COMMANDS } from './production.js';
+import { runGenerationCli, GENERATION_COMMANDS } from './generation.js';
 import { dryRunPipeline, preflightAi, resumeHint } from '../pipeline.js';
 import { parseTime, parseRange, timecode } from '../util/time.js';
 import { isAbort } from '../util/errors.js';
 import { parseArgs, num } from './args.js';
 
-const LATER = { generate: 'image/video generation (Phase 4)' };
+const LATER = {};
 
 export const HELP = `video-studio - Video Analysis & Production Breakdown Studio (deterministic core; optional AI semantic analysis)
 
@@ -65,12 +66,16 @@ PRODUCTION (Phase 3; deterministic and free; the optional LLM steps need a text_
   storyboard --format html|pdf|both [--scene id | --range a-b | --shots a-b] [--per-page 6 --aspect 4:3 --page letter|a4 --orientation landscape|portrait --prompts]
   media import <file> [--shot id | --asset id] [--generator g --model m --seed s --prompt id --notes t --rating n]|list [--shot id]|attach <take> <media>|choose <take>|reject <take>|note <take> --rating n --notes t
   compare render --shot <id> [--takes a,b --fit none|trim --audio original|take|none]      assemble preview [--shots a-b | --scene id] [--missing skip|original|placeholder]
-  profiles list|show <id>|add <id> [--from id --max-chars n --aspects a,b --durations 5-10]|remove <id>      (generate image|video: Phase 4, not implemented)
+  profiles list|show <id>|add <id> [--from id --max-chars n --aspects a,b --durations 5-10]|remove <id>
+GENERATION (Phase 4, OpenArt through the claude CLI; spends credits ONLY after: estimate -> submit <estimate_id>)
+  generate estimate (--shot id | --shots a-b | --range a-b | --scene id | --asset id | --assets a,b) [--prompt-kind k --model m --mode md --profile openart:m:md --count n --seed n --aspect a --duration s --resolution r --start-frame keyframe|source_frame|previous_last_frame] [--json]
+  generate image|video <same selection> [--confirm est_id]      estimate only, unless --confirm is given (then submit)
+  generate submit <estimate_id>|resume|reconcile|status [job]|list [--status s --shot id]|cancel <job|est>|fetch <job>|resolve <job> --action adopt|abandon|resubmit|credits
+  openart status [--live]|balance|projects|folders [--project id]|models [--q text --refresh]|profiles [list|refresh [--all --models a,b]]
 EXPORT
   export --format ${[...FORMATS, ...SEMANTIC_FORMATS, ...PRODUCTION_FORMATS].join('|')} [--out path]
 SERVER
   serve [--port 8080] [--host 127.0.0.1]
-NOT IMPLEMENTED: generate (Phase 4)
 Times accept seconds (12.5) or [hh:]mm:ss(.ms).`;
 
 function makeUi(project, { quiet = false } = {}) {
@@ -178,6 +183,7 @@ async function run(cmd, args, f, ws, signal) {
     const code = await runSemantic(cmd, args, f, { getProject, common, makeUi, summarize, signal });
     if (code !== null) return code;
   }
+  if (GENERATION_COMMANDS.has(cmd)) return runGenerationCli(cmd, args, f, { getProject, makeUi, signal });
   if (PRODUCTION_COMMANDS.has(cmd)) {
     const code = await runProduction(cmd, args, f, { getProject, makeUi, signal });
     if (code !== null) return code;

@@ -3,6 +3,7 @@ import { hashObject } from '../util/stable.js';
 import { adapterFactory } from './registry.js';
 import './openai-compatible.js';   // registers the "openai-compatible" adapter type
 import './codex-cli.js';           // registers "codex-cli" (ChatGPT subscription through the official CLI)
+import './openart.js';           // registers "openart" (image/video generation through the OpenArt connector and the claude CLI)
 import './claude-cli.js';          // registers "claude-cli" (Claude subscription through the official CLI)
 import { requireProviderRecord, resolveApiKey } from './store.js';
 

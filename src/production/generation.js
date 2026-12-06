@@ -123,10 +123,10 @@ function ledger(project, row) {
 const warned = new WeakMap();
 function emitCredits(project, balance, { checkWarn = true } = {}) {
   const cs = capStatus(project);
-  project.emit('credits.updated', { balance, committed: cs.committed, project_cap: cs.project_cap, global_cap: cs.global_cap, remaining: cs.remaining });
+  project.emit('credits.updated', { source: 'generation', balance, committed: cs.committed, project_cap: cs.project_cap, global_cap: cs.global_cap, remaining: cs.remaining });
   if (checkWarn && cs.project_cap) {
     const seen = warned.get(project) ?? new Set();
-    for (const f of genConfig(project).warn_fractions) if (cs.committed / cs.project_cap >= f && !seen.has(f)) { seen.add(f); project.emit('credits.warning', { fraction: f, committed: cs.committed, project_cap: cs.project_cap }); }
+    for (const f of genConfig(project).warn_fractions) if (cs.committed / cs.project_cap >= f && !seen.has(f)) { seen.add(f); project.emit('credits.warning', { source: 'generation', fraction: f, committed: cs.committed, project_cap: cs.project_cap }); }
     warned.set(project, seen);
   }
 }
@@ -164,7 +164,7 @@ function setJob(project, id, patch, event) {
   const keys = Object.keys(patch);
   project.db.run(`UPDATE generation_jobs SET ${keys.map((k) => `${k}=?`).join(',')}, updated_at=? WHERE id=?`, ...keys.map((k) => (patch[k] !== null && typeof patch[k] === 'object' ? j(patch[k]) : patch[k])), now(), id);
   const v = getJob(project, id);
-  if (event) project.emit(event, { job: v });
+  if (event) project.emit(event, { source: 'generation', job: v });
   return v;
 }
 
@@ -315,6 +315,22 @@ export async function planItem(project, spec, { client, signal, ctx = makeCtx(pr
 }
 
 // ---------------------------------------------------------------- estimate
+import { selectShots, filterFrom } from '../util/selection.js';
+import { sceneShotIds } from './shotdata.js';
+/** { jobs[] } | { shots: [ids] | "S0001-S0005" | "a,b", range, scene, assets:[ids], defaults:{...per-job fields} } -> job specs */
+export function specsFromRequest(project, o = {}) {
+  if (Array.isArray(o.jobs)) return o.jobs;
+  const d = o.defaults ?? {};
+  const out = [];
+  if (o.shots != null || o.range || o.scene) {
+    const { shotIds, range } = filterFrom(project, { shots: Array.isArray(o.shots) ? o.shots.join(',') : o.shots, range: o.range });
+    let ids = shotIds;
+    if (o.scene) ids = sceneShotIds(makeCtx(project), o.scene);
+    for (const sh of selectShots(project, { shotIds: ids, range })) out.push({ ...d, shot_id: sh.id });
+  }
+  for (const id of o.assets ?? []) out.push({ ...d, asset_id: id });
+  return out;
+}
 export async function estimateJobs(project, specs, { signal, client = clientFor(project, { signal }), kindLabel = 'job', batchId = null } = {}) {
   if (!Array.isArray(specs) || !specs.length) throw badRequest('jobs[] required (each: { shot_id | asset_id, prompt_kind?, model?, mode?, ... })');
   if (specs.length > 200) throw badRequest('at most 200 jobs per estimate');
@@ -336,6 +352,7 @@ export async function estimateJobs(project, specs, { signal, client = clientFor(
     chunk.forEach((x, k) => { if (q[k].error) { x.error = `price quote failed: ${q[k].error}`; x.error_code = q[k].code ?? 'QUOTE_FAILED'; } else { x.credits = q[k].credits; x.quote_config = q[k].config; x.affordable = q[k].affordable; balance = q[k].balance ?? balance; } });
   }
   const good = items.filter((x) => !x.error);
+  if (!good.length) throw badRequest(`nothing can be generated: ${items.map((x) => x.error).filter(Boolean).slice(0, 5).join('; ')}`, { errors: items.map((x) => ({ spec: x.spec, error: x.error, error_code: x.error_code })) });
   const total = good.reduce((n, x) => n + x.credits, 0);
   const cap = capStatus(project, total);
   const created = now(), expires = new Date(Date.now() + cfg.estimate_ttl_minutes * 60000).toISOString();
@@ -352,7 +369,7 @@ export async function estimateJobs(project, specs, { signal, client = clientFor(
     project.db.run(`INSERT INTO generation_estimates(id,kind,job_ids,items,credits_total,balance,cap,status,created_at,expires_at) VALUES (?,?,?,?,?,?,?,'open',?,?)`, id, kindLabel, j(jobIds), j(good.map((x) => ({ job_id: x.job_id, credits: x.credits, model: x.model, mode: x.mode }))), total, balance, j(cap), created, expires);
   });
   const view = estimateView(project, id, items);
-  project.emit('job.estimated', { estimate: view });
+  project.emit('job.estimated', { source: 'generation', estimate: view });
   return view;
 }
 export function estimateView(project, id, itemsOverride) {
@@ -407,7 +424,7 @@ export async function confirmEstimate(project, confirmId, { signal, client = cli
     for (const r of jobs) project.db.run(`UPDATE generation_jobs SET status='confirmed', updated_at=? WHERE id=?`, now(), r.id);
   });
   ledger(project, { kind: 'note', credits: total, balance_before: acct.credits, note: `estimate ${confirmId} confirmed (${jobs.length} job(s))` });
-  for (const r of jobs) project.emit('job.confirmed', { job: getJob(project, r.id) });
+  for (const r of jobs) project.emit('job.confirmed', { source: 'generation', job: getJob(project, r.id) });
   audit(project, { op: 'generate.confirm', entity_type: 'estimate', entity_id: confirmId, data: { credits: total, jobs: ids.length } });
   return { estimate_id: confirmId, credits_total: total, balance: acct.credits, cap, job_ids: ids };
 }
@@ -471,7 +488,7 @@ async function finalizeJob(project, id, cre, { client, signal, found }) {
   }
   if (failure && !takeIds.length && !outputs.some((o) => o.media_id)) return setJob(project, id, { status: 'failed', error_code: failure.code ?? 'DOWNLOAD_FAILED', error: `${failure.message} (the creation ${cre.history_id} exists and may have been charged: retry with POST /generate/jobs/${id}/fetch, nothing is spent)`, outputs, finished_at: now() }, 'job.failed');
   const v = setJob(project, id, { status: 'succeeded', outputs, take_ids: takeIds, drift, finished_at: now(), error: failure ? `some outputs failed: ${failure.message}` : null, error_code: failure ? 'PARTIAL_OUTPUT' : null, resource_ids: resources.map((r) => r.id) }, 'job.succeeded');
-  if (drift) project.emit('job.drift', { job_id: id, drift });
+  if (drift) project.emit('job.drift', { source: 'generation', job_id: id, drift });
   void client;
   return v;
 }
@@ -562,7 +579,7 @@ export async function runGeneration(project, { jobIds, signal, progress = () => 
           if (cs.would_exceed) { capHit = true; setJob(project, r.id, { blocked: 'credit_cap', blocked_at: now(), error: BLOCK_MESSAGE.credit_cap, error_code: 'CREDIT_CAP' }, 'job.blocked'); }
           else { allowed.push(r); planned += r.credits_est; }
         }
-        if (capHit) { project.emit('cap.hit', { cap: capStatus(project), blocked_jobs: waiting.filter((r) => !allowed.includes(r)).map((r) => r.id) }); for (const r of waiting) if (!allowed.includes(r) && !r.blocked) setJob(project, r.id, { blocked: 'credit_cap', blocked_at: now(), error: BLOCK_MESSAGE.credit_cap, error_code: 'CREDIT_CAP' }, 'job.blocked'); }
+        if (capHit) { project.emit('cap.hit', { source: 'generation', cap: capStatus(project), blocked_jobs: waiting.filter((r) => !allowed.includes(r)).map((r) => r.id) }); for (const r of waiting) if (!allowed.includes(r) && !r.blocked) setJob(project, r.id, { blocked: 'credit_cap', blocked_at: now(), error: BLOCK_MESSAGE.credit_cap, error_code: 'CREDIT_CAP' }, 'job.blocked'); }
         if (allowed.length) {
           const quotes = await client.quote(allowed.map((r) => ({ model: r.model, mode: r.mode, params: unj(r.params) })));
           const go = [];
@@ -593,7 +610,7 @@ export async function runGeneration(project, { jobIds, signal, progress = () => 
         else if (c.status === 'FAILED' || c.status === 'CANCELLED') { setJob(project, r.id, { status: c.status === 'FAILED' ? 'failed' : 'cancelled', error: c.error ?? `OpenArt reported ${c.status}`, error_code: `OPENART_${c.status}`, finished_at: now() }, c.status === 'FAILED' ? 'job.failed' : 'job.cancelled'); sum.failed++; }
         else {
           const st = c.status === 'RUNNING' ? 'running' : 'submitted';
-          if (r.status !== st) setJob(project, r.id, { status: st }, 'job.progress'); else project.emit('job.progress', { job: getJob(project, r.id) });
+          if (r.status !== st) setJob(project, r.id, { status: st }, 'job.progress'); else project.emit('job.progress', { source: 'generation', job: getJob(project, r.id) });
           if (Date.now() - Date.parse(r.submitted_at) > cfg.poll_timeout_minutes * 60000) { setJob(project, r.id, { status: 'unknown', error_code: 'POLL_TIMEOUT', error: `still ${c.status} after ${cfg.poll_timeout_minutes} minutes; check with POST /generate/reconcile later` }, 'job.unknown'); sum.unknown++; }
         }
       }

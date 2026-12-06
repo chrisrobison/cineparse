@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, existsSy
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { StudioError, badRequest, notFound } from '../util/errors.js';
-import { DECLARABLE } from './capabilities.js';
+import { OPENAI_DECLARABLE as DECLARABLE } from './capabilities.js';
 import { hasAdapterType, adapterTypes } from './registry.js';
 import { isCliKind, normalizeCliProvider, CLI_KINDS } from './cli-config.js';
 
@@ -14,7 +14,7 @@ export const studioHome = () => process.env.VIDEO_STUDIO_HOME || join(homedir(),
 export const providersFile = () => join(studioHome(), 'providers.json');
 export const ledgerFile = () => join(studioHome(), 'spend-ledger.jsonl');
 
-const EMPTY = () => ({ version: 1, providers: {}, limits: { total_usd: null, monthly_usd: null, max_calls: null, max_tokens: null } });
+const EMPTY = () => ({ version: 1, providers: {}, limits: { total_usd: null, monthly_usd: null, max_calls: null, max_tokens: null, max_credits: null } });
 
 export function loadUserConfig() {
   const f = providersFile();
@@ -49,6 +49,17 @@ export function normalizeProvider(input, { existing } = {}) {
   if (o.kind !== undefined) { if (o.kind && !input.type && !existing?.type) o.type = o.kind; delete o.kind; }   // "kind" is an alias of "type"
   o.type = o.type ?? 'openai-compatible';
   if (isCliKind(o.type)) return normalizeCliProvider(o);
+  if (o.type === 'openart') {   // no base_url, no key: the claude CLI uses its own login for the connector
+    if (o.base_url || o.api_key || o.api_key_env) throw badRequest('openart providers have no base_url or API key (the claude CLI holds the OpenArt connector login; the app never reads it)');
+    o.capabilities = ['image_generation', 'video_generation'];
+    o.claude_model = o.claude_model ?? 'haiku';
+    if (typeof o.claude_model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:\/@-]{0,99}$/.test(o.claude_model)) throw badRequest('claude_model must be a model name or alias such as haiku');
+    if (o.command == null || o.command === '') delete o.command; else if (typeof o.command !== 'string' || /[\0\r\n]/.test(o.command)) throw badRequest('command must be a single executable path or name');
+    o.timeout_ms = o.timeout_ms ?? 180000;
+    if (!(Number.isInteger(o.timeout_ms) && o.timeout_ms >= 1000 && o.timeout_ms <= 3600000)) throw badRequest('timeout_ms must be an integer in [1000, 3600000]');
+    o.models = {}; o.prices = {};
+    return o;
+  }
   if (!hasAdapterType(o.type)) throw badRequest(`unknown provider type "${o.type}"`, { allowed: [...adapterTypes(), ...Object.keys(CLI_KINDS)] });
   let u;
   try { u = new URL(o.base_url); } catch { throw badRequest('base_url must be an absolute http(s) URL, e.g. https://api.openai.com/v1 or http://localhost:11434/v1'); }
@@ -110,7 +121,7 @@ export function removeProvider(id) {
   delete cfg.providers[id];
   saveUserConfig(cfg);
 }
-export const GLOBAL_LIMIT_KEYS = ['total_usd', 'monthly_usd', 'max_calls', 'max_tokens'];
+export const GLOBAL_LIMIT_KEYS = ['total_usd', 'monthly_usd', 'max_calls', 'max_tokens', 'max_credits'];   // max_credits: OpenArt credits across all projects
 export function globalLimits() { return loadUserConfig().limits; }
 export function setGlobalLimits(patch) {
   const cfg = loadUserConfig();

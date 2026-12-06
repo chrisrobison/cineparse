@@ -292,6 +292,48 @@ export function validateSettings(patch) {
     if (rd.fit != null && !['none', 'speed'].includes(rd.fit)) throw badRequest('render.fit must be none|speed');
     if (rd.height != null && !(Number.isInteger(rd.height) && rd.height >= 64 && rd.height <= 2160)) throw badRequest('render.height must be an integer 64..2160');
   }
+  const gn = patch.generation;
+  if (gn) {
+    const int = (v, k, lo, hi) => { if (v != null && !(Number.isInteger(v) && v >= lo && v <= hi)) throw badRequest(`generation.${k} must be an integer ${lo}..${hi}`); };
+    const str = (v, k) => { if (v != null && (typeof v !== 'string' || !v || /[\0\r\n]/.test(v))) throw badRequest(`generation.${k} must be a non-empty string or null`); };
+    if (gn.provider != null && gn.provider !== 'openart') throw badRequest('generation.provider must be "openart"');
+    str(gn.project_id, 'project_id'); str(gn.folder_id, 'folder_id'); str(gn.claude_command, 'claude_command'); str(gn.claude_model, 'claude_model'); str(gn.resolution, 'resolution');
+    if (gn.project_id != null && !/^[A-Za-z0-9_-]{6,64}$/.test(gn.project_id)) throw badRequest('generation.project_id must be an OpenArt project id');
+    if (gn.folder_id != null && !/^[A-Za-z0-9_-]{6,64}$/.test(gn.folder_id)) throw badRequest('generation.folder_id must be an OpenArt folder id');
+    int(gn.shim_timeout_ms, 'shim_timeout_ms', 1000, 3600000); int(gn.concurrency, 'concurrency', 1, 16); int(gn.poll_seconds, 'poll_seconds', 0, 300);
+    int(gn.poll_timeout_minutes, 'poll_timeout_minutes', 1, 1440); int(gn.estimate_ttl_minutes, 'estimate_ttl_minutes', 1, 240); int(gn.catalog_ttl_hours, 'catalog_ttl_hours', 0, 720);
+    int(gn.max_variants, 'max_variants', 1, 8); int(gn.block_retry_seconds, 'block_retry_seconds', 0, 3600);
+    if (gn.max_credits != null && !(Number.isInteger(gn.max_credits) && gn.max_credits >= 0)) throw badRequest('generation.max_credits must be null or an integer >= 0');
+    if (gn.warn_fractions != null && !(Array.isArray(gn.warn_fractions) && gn.warn_fractions.every((x) => typeof x === 'number' && x > 0 && x <= 1))) throw badRequest('generation.warn_fractions must be numbers in (0,1]');
+    if (gn.start_frame != null && !['keyframe', 'source_frame', 'previous_last_frame'].includes(gn.start_frame)) throw badRequest('generation.start_frame must be keyframe|source_frame|previous_last_frame');
+    if (gn.verify != null && typeof gn.verify !== 'boolean') throw badRequest('generation.verify must be true or false');
+    if (gn.models != null) {
+      if (typeof gn.models !== 'object' || Array.isArray(gn.models)) throw badRequest('generation.models must map a prompt kind to { model, mode }');
+      for (const [k, v] of Object.entries(gn.models)) if (!v || typeof v.model !== 'string' || typeof v.mode !== 'string' || !/^[\w.-]+$/.test(v.model) || !/^[\w.-]+$/.test(v.mode)) throw badRequest(`generation.models.${k} must be { model, mode }`);
+    }
+    if (gn.download != null) {
+      if (gn.download.allow_hosts != null && !(Array.isArray(gn.download.allow_hosts) && gn.download.allow_hosts.every((h) => typeof h === 'string' && /^(\*\.)?[A-Za-z0-9.-]+$/.test(h)))) throw badRequest('generation.download.allow_hosts must be host names (optionally "*.example.com")');
+      for (const k of Object.keys(gn.download)) if (!['max_bytes', 'allow_hosts', 'timeout_ms'].includes(k)) throw badRequest(`unknown key "generation.download.${k}"`);
+    }
+    if (gn.upload != null) for (const k of Object.keys(gn.upload)) if (k !== 'max_bytes') throw badRequest(`unknown key "generation.upload.${k}"`);
+  }
+  const asc = patch.assemble;
+  if (asc) {
+    if (asc.fit != null && !['hold', 'trim', 'speed', 'natural'].includes(asc.fit)) throw badRequest('assemble.fit must be hold|trim|speed|natural');
+    if (asc.missing != null && !['skip', 'original', 'placeholder'].includes(asc.missing)) throw badRequest('assemble.missing must be skip|original|placeholder');
+    if (asc.transitions != null && !['source', 'cut'].includes(asc.transitions)) throw badRequest('assemble.transitions must be source|cut');
+    if (asc.audio?.mode != null && !['original', 'take', 'mix', 'silent'].includes(asc.audio.mode)) throw badRequest('assemble.audio.mode must be original|take|mix|silent');
+  }
+  const vl = patch.validate;
+  if (vl) {
+    if (vl.ai != null && !['auto', 'off'].includes(vl.ai)) throw badRequest('validate.ai must be auto|off');
+    if (vl.sample_frames != null && !(Number.isInteger(vl.sample_frames) && vl.sample_frames >= 1 && vl.sample_frames <= 8)) throw badRequest('validate.sample_frames must be an integer 1..8');
+  }
+  const bt = patch.batch;
+  if (bt) {
+    if (bt.concurrency != null && !(Number.isInteger(bt.concurrency) && bt.concurrency >= 1 && bt.concurrency <= 8)) throw badRequest('batch.concurrency must be an integer 1..8');
+    if (bt.mode != null && !['project_per_source'].includes(bt.mode)) throw badRequest('batch.mode must be project_per_source');
+  }
   const asm = patch.assembly;
   if (asm) {
     if (asm.fit != null && !['hold', 'trim', 'speed', 'natural'].includes(asm.fit)) throw badRequest('assembly.fit must be hold|trim|speed|natural');

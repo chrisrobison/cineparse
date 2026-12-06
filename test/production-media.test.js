@@ -162,7 +162,7 @@ test('takes: status workflow, one chosen per (shot, kind), reject/unreject, rati
   assert.equal((await api('POST', `${P()}/takes/${pend.json.take.id}/choose`)).status, 409, 'nothing to choose yet');
   const at = await api('POST', `${P()}/takes/${pend.json.take.id}/attach`, { media_id: m1.id }); assert.equal(at.json.take.status, 'generated');
   assert.equal((await api('POST', `${P()}/takes/${pend.json.take.id}/attach`, { media_id: still0() })).status >= 400, true, 'a video take refuses image media');
-  assert.equal((await api('POST', `${P()}/generate/image`, {})).status, 501);
+  assert.equal((await api('POST', `${P()}/generate/image`, {})).status, 400);   // Phase 4: real route; no selection is a bad request
 });
 const still0 = () => new Workspace(join(dir, 'projects')).open(slug).db.get(`SELECT id FROM media WHERE media_type='image' LIMIT 1`).id;
 test('reference selection from generated media and frames; one primary; wardrobe link', async () => {
@@ -256,9 +256,9 @@ test('exports: prompts batch (JSON, CSV, per-kind txt, copy files, ref paths), s
 });
 test('API: capabilities, styles/profiles CRUD, prompts endpoints (list/edit/approve/history/diff/restore/stale), polish not configured, production status', async () => {
   const c = (await api('GET', '/api/capabilities')).json;
-  assert.deepEqual(c.production_stages, ['prompts_generate', 'adaptations_generate', 'prompts_polish', 'storyboard', 'comparison_render', 'assembly_preview']);
+  assert.deepEqual(c.production_stages, ['prompts_generate', 'adaptations_generate', 'prompts_polish', 'storyboard', 'comparison_render', 'assembly_preview', 'generate']);
   assert.deepEqual(c.ai_stages, ['analyze', 'transcribe', 'assets_discover', 'locations_consolidate', 'scenes_identify']);
-  assert.equal(c.generation.implemented, false); assert.equal(c.prompt_kinds.length, 8);
+  assert.equal(c.generation.implemented, true); assert.equal(c.prompt_kinds.length, 8);
   assert.equal((await api('POST', `${P()}/styles`, { name: 'Mine', from: 'anime', fields: { additions: 'x' } })).status, 201);
   assert.equal((await api('PUT', `${P()}/styles/active`, { style_id: 'mine' })).status, 200);
   assert.equal((await api('PUT', `${P()}/styles/anime`, { fields: { additions: 'y' } })).status, 409);
@@ -281,7 +281,7 @@ test('API: capabilities, styles/profiles CRUD, prompts endpoints (list/edit/appr
   const pol = await api('POST', `${P()}/prompts/polish`, { dry_run: true }); assert.equal(pol.status, 200); assert.ok(pol.json.estimate.configured && pol.json.estimate.calls >= 1);
   await api('PUT', `${P()}/ai`, { selection: {} });
   const none = await api('POST', `${P()}/prompts/polish`, {}); assert.equal(none.status, 409); assert.equal(none.json.error.code, 'PROVIDER_NOT_CONFIGURED');
-  const st = (await api('GET', `${P()}/production/status`)).json; assert.ok(st.prompts.active > 10 && st.takes.total >= 3 && st.generators.implemented === false);
+  const st = (await api('GET', `${P()}/production/status`)).json; assert.ok(st.prompts.active > 10 && st.takes.total >= 3 && st.generators.implemented === true);
   const w = (await api('GET', `${P()}/shots/shot_0001/wardrobe`)).json; assert.ok(Array.isArray(w.wardrobe) && w.rules.length === 6);
   assert.equal((await api('GET', `${P()}/continuity`)).status, 200); assert.equal((await api('GET', `${P()}/continuity/bible`)).json.schema, 'video-studio.continuity-bible');
   assert.equal((await api('POST', `${P()}/adaptations/generate`, { dry_run: true })).status, 200);
@@ -302,7 +302,7 @@ test('SSE events for production changes and prompts.stale after an upstream edit
   assert.match(all, /event: style\.changed/); assert.match(all, /event: prompts\.stale/);
   await api('PUT', `${P()}/styles/active`, { style_id: 'photorealistic-live-action' });
 });
-test('CLI: styles / adapt / prompts / continuity / storyboard / media / profiles; generate stays Phase 4', async () => {
+test('CLI: styles / adapt / prompts / continuity / storyboard / media / profiles; generate image needs a selection', async () => {
   const logs = []; const err = [];
   const ol = console.log, oe = console.error; console.log = (...a) => logs.push(a.join(' ')); console.error = (...a) => err.push(a.join(' '));
   const cli = async (...args) => { logs.length = 0; err.length = 0; const code = await main([...args, '--home', join(dir, 'projects'), '--project', slug]); return { code, out: logs.join('\n'), err: err.join('\n') }; };
@@ -329,7 +329,7 @@ test('CLI: styles / adapt / prompts / continuity / storyboard / media / profiles
     r = await cli('media', 'list', '--shot', 'shot_0002'); assert.match(r.out, /keyframe/);
     r = await cli('profiles', 'add', 'clip', '--from', 'generic-video-i2v', '--max-chars', '600', '--durations', '4-8'); assert.equal(r.code, 0, r.err);
     r = await cli('profiles', 'list'); assert.match(r.out, /clip/); r = await cli('profiles', 'remove', 'clip'); assert.equal(r.code, 0);
-    r = await cli('generate', 'image'); assert.equal(r.code, 2); assert.match(r.err, /Phase 4/);
+    r = await cli('generate', 'image'); assert.equal(r.code, 1); assert.match(r.err, /nothing selected/);
     r = await cli('help'); assert.match(r.out, /prompts generate/); assert.doesNotMatch(r.out, /NOT IMPLEMENTED: prompts/);
   } finally { console.log = ol; console.error = oe; }
 });

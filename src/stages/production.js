@@ -11,6 +11,7 @@ import { buildStoryboard } from '../production/storyboard.js';
 import { renderComparison, renderAssembly } from '../production/render.js';
 import { KIND_NAMES } from '../production/components.js';
 import { filterFrom } from '../util/selection.js';
+import { confirmEstimate, runGeneration, resumeGeneration, getJob } from '../production/generation.js';
 
 export const prompts_generate = {
   name: 'prompts_generate', version: 1, deps: [], softDeps: ['analyze', 'assets_discover', 'locations_consolidate', 'scenes_identify'], scope: 'project', configKey: 'production', units: true,
@@ -75,5 +76,17 @@ export const assembly_preview = {
   name: 'assembly_preview', version: 1, deps: [], scope: 'project', configKey: 'assembly', units: true,
   async run({ project, signal, progress, extra }) { const r = await renderAssembly(project, extra ?? {}, { signal, progress }); r.noop = !!r.cached; return r; },
 };
-export const PRODUCTION_STAGE_DEFS = [prompts_generate, adaptations_generate, prompts_polish, storyboard, comparison_render, assembly_preview];
+/** Phase 4: spends OpenArt credits. NEVER runs without extra.confirm_estimate_id (a fresh, unexpired estimate_id) or extra.resume=true (continues already confirmed jobs). */
+export const generate = {
+  name: 'generate', version: 1, deps: [], scope: 'project', configKey: 'generation', units: true,
+  async run({ project, signal, progress, extra }) {
+    let jobIds;
+    if (extra?.resume === true) { const r = await resumeGeneration(project, { signal, progress }); return { ...r, noop: !r.submitted && !r.succeeded && !r.failed }; }
+    const c = await confirmEstimate(project, extra?.confirm_estimate_id, { signal });
+    jobIds = c.job_ids;
+    const r = await runGeneration(project, { jobIds, signal, progress });
+    return { estimate_id: c.estimate_id, credits_confirmed: c.credits_total, ...r, jobs: jobIds.map((id) => { const j = getJob(project, id); return { id: j.id, status: j.status, take_ids: j.take_ids, credits_actual: j.credits_actual }; }) };
+  },
+};
+export const PRODUCTION_STAGE_DEFS = [prompts_generate, adaptations_generate, prompts_polish, storyboard, comparison_render, assembly_preview, generate];
 void filterFrom;

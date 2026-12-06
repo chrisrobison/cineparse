@@ -203,7 +203,7 @@ test('dialogue / speakers / transcript endpoints and exports', async () => {
   assert.equal((await api('POST', `${P()}/export`, { format: 'docx' })).status, 400);
   assert.equal((await api('GET', `${P()}/audit?entity_type=dialogue`)).json.entries.length >= 2, true);
 });
-test('CLI: providers/cost/analyze/assets/scenes/dialogue commands; generate says Phase 4 not implemented', async () => {
+test('CLI: providers/cost/analyze/assets/scenes/dialogue commands; generate needs a subcommand', async () => {
   const logs = []; const err = [];
   const ol = console.log, oe = console.error; console.log = (...a) => logs.push(a.join(' ')); console.error = (...a) => err.push(a.join(' '));
   const cli = async (...args) => { logs.length = 0; err.length = 0; const code = await main([...args, '--home', join(dir, 'projects'), '--project', slug]); return { code, out: logs.join('\n'), err: err.join('\n') }; };
@@ -225,7 +225,7 @@ test('CLI: providers/cost/analyze/assets/scenes/dialogue commands; generate says
     r = await cli('locations'); assert.equal(r.code, 0);
     r = await cli('export', '--format', 'catalog_csv'); assert.equal(r.code, 0);
     r = await cli('prompts'); assert.equal(r.code, 1); assert.match(r.err, /usage: prompts generate/);   // Phase 3: implemented (see production tests)
-    r = await cli('generate'); assert.equal(r.code, 2); assert.match(r.err, /not implemented/);
+    r = await cli('generate'); assert.equal(r.code, 1); assert.match(r.err, /usage: generate estimate/);
     r = await cli('help'); assert.match(r.out, /run --ai/);
   } finally { console.log = ol; console.error = oe; }
 });

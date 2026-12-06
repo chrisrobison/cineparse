@@ -24,6 +24,7 @@ import { parseTime } from '../util/time.js';
 import { sendJson, sendError, readJson, readBuffer, safeSegments, serveFile, openSse } from './http.js';
 import { addSemanticRoutes } from './routes-semantic.js';
 import { addProductionRoutes } from './routes-production.js';
+import { addGenerationRoutes } from './routes-generation.js';
 
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.ts', '.mts', '.m2ts', '.mpg', '.mpeg', '.wmv', '.flv', '.ogv', '.3gp']);
 const providerCapabilities = () => Object.entries(CAPABILITIES).map(([name, c]) => ({ name, ...c }));
@@ -83,7 +84,7 @@ export function createApp({ workspace = new Workspace(), bus = workspace.bus, we
   add('GET', '/api/health', async () => ({ body: { ok: true, version, node: process.version, projects_root: workspace.root, time: new Date().toISOString() } }));
   add('GET', '/api/capabilities', async () => {
     const c = await capabilities();
-    return { body: { ffmpeg: c.ffmpeg, drawtext: c.drawtext, font: c.font, contact_sheet_labels: c.labels, filters: { scdet: !!c.filters.scdet, silencedetect: !!c.filters.silencedetect, xstack: !!c.filters.xstack }, detectors: listDetectors(), stages: STAGES.map((s) => ({ name: s.name, version: s.version, deps: s.deps, soft_deps: s.softDeps ?? [], scope: s.scope, ai: !!s.ai })), default_pipeline: DEFAULT_PIPELINE, export_formats: FORMATS, semantic_export_formats: SEMANTIC_FORMATS, production_export_formats: PRODUCTION_FORMATS, production_stages: PRODUCTION_STAGES, production_ai_stages: PRODUCTION_AI_STAGES, prompt_kinds: KIND_NAMES, generation: { implemented: false, note: 'Phase 4 (image/video generation) is not implemented; import generated media instead' }, ai_stages: AI_STAGES, provider_capabilities: providerCapabilities(), adapter_types: adapterTypes(), interchange_schema_version: INTERCHANGE_SCHEMA_VERSION } };
+    return { body: { ffmpeg: c.ffmpeg, drawtext: c.drawtext, font: c.font, contact_sheet_labels: c.labels, filters: { scdet: !!c.filters.scdet, silencedetect: !!c.filters.silencedetect, xstack: !!c.filters.xstack }, detectors: listDetectors(), stages: STAGES.map((s) => ({ name: s.name, version: s.version, deps: s.deps, soft_deps: s.softDeps ?? [], scope: s.scope, ai: !!s.ai })), default_pipeline: DEFAULT_PIPELINE, export_formats: FORMATS, semantic_export_formats: SEMANTIC_FORMATS, production_export_formats: PRODUCTION_FORMATS, production_stages: PRODUCTION_STAGES, production_ai_stages: PRODUCTION_AI_STAGES, prompt_kinds: KIND_NAMES, generation: { implemented: true, provider: 'openart', via: 'claude CLI connector shim', gate: 'estimate -> confirm_estimate_id', docs: 'docs/API.md#generation-phase-4' }, ai_stages: AI_STAGES, provider_capabilities: providerCapabilities(), adapter_types: adapterTypes(), interchange_schema_version: INTERCHANGE_SCHEMA_VERSION } };
   });
   add('GET', '/api/fs', async (ctx) => {
     const roots = fsRoots();
@@ -231,6 +232,7 @@ export function createApp({ workspace = new Workspace(), bus = workspace.bus, we
 
   addSemanticRoutes({ add, proj, idle, startJob, workspace, jobs, fsRoots, inRoots });
   addProductionRoutes({ add, proj, idle, startJob, fsRoots, inRoots });
+  addGenerationRoutes({ add, proj, idle, startJob });
 
   // ---------- media + static
   function serveMedia(req, res, rest) {

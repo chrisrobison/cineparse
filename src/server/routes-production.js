@@ -166,11 +166,10 @@ export function addProductionRoutes({ add, proj, idle, startJob, fsRoots, inRoot
   add('POST', `${P}/takes/:id/status`, async (ctx) => ({ body: { take: MD.setTakeStatus(proj(ctx), ctx.params.id, b(ctx).status) } }));
   add('POST', `${P}/takes/:id/attach`, async (ctx) => ({ body: { take: MD.attachMedia(proj(ctx), ctx.params.id, b(ctx).media_id) } }));
 
-  // ---------------------------------------------------------------- comparison + assembly + Phase 4 stub
+  // ---------------------------------------------------------------- comparison + assembly (generation routes: routes-generation.js)
   add('GET', `${P}/shots/:shot/compare`, async (ctx) => ({ body: compareView(proj(ctx), ctx.params.shot, list(ctx.query.take_ids)) }));
   add('POST', `${P}/compare/render`, async (ctx) => { const p = proj(ctx); idle(p); return runJob(p, 'comparison_render', 'comparison_render', b(ctx)); });
   add('POST', `${P}/assemble/preview`, async (ctx) => { const p = proj(ctx); idle(p); const o = b(ctx); return runJob(p, 'assembly_preview', 'assembly_preview', { ...o, shotIds: o.shot_ids }); });
-  add('POST', `${P}/generate/:media`, async () => ({ status: 501, body: { error: { code: 'NOT_IMPLEMENTED', message: 'Phase 4 (image/video generation) is not implemented. Generate with an external tool and import the result: POST /media/import or /media/upload.' } } }));
   add('GET', `${P}/production/status`, async (ctx) => {
     const p = proj(ctx);
     const n = (sql, ...a) => p.db.get(sql, ...a).n;

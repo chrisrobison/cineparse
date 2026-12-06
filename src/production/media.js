@@ -20,7 +20,7 @@ const FLOW = { pending: ['generated', 'rejected'], generated: ['approved', 'reje
 const ASSET_PROMPT_MEDIA_KIND = { character_reference_image: 'character_ref', character_turnaround_sheet: 'turnaround', location_establishing_image: 'location_ref' };
 export const MEDIA_KINDS = ['keyframe', 'video', 'character_ref', 'turnaround', 'location_ref', 'other'];
 /** Phase 4 interface (NOT implemented): a generator turns a prompt row (+ reference images) into media files that are then imported like any other file. */
-export const GENERATORS = { implemented: false, interface: 'generate({ prompt, reference_images, settings }) -> { files: [path], generator, model, seed, settings }', note: 'Phase 4: not implemented. Generate elsewhere and import the result with `media import`.' };
+export const GENERATORS = { implemented: true, provider: 'openart', note: 'generation: POST /generate/estimate then /generate/submit (CLI: generate estimate|submit); results land here as takes with generator "openart". Manual import (POST /media/import) is unchanged.' };
 
 export function sha256File(path) {
   return new Promise((resolve, reject) => { const h = createHash('sha256'); createReadStream(path).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex'))).on('error', reject); });
