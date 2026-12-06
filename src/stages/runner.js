@@ -8,7 +8,7 @@ import { pool } from '../util/proc.js';
 const now = () => new Date().toISOString();
 /** an AI stage that stopped early (spend cap) reports output.partial; downstream stages of the same chain are then skipped */
 const partialOf = (row) => { try { const o = JSON.parse(row.output || 'null'); return o?.partial ? (o.message || 'stopped early (partial result)') : null; } catch { return null; } };
-/** why a partial run stopped: 'spend_cap' | 'usage_cap' | 'rate_limited' (all resumable by re-running) */
+/** why a partial run stopped: 'spend_cap' | 'usage_cap' | 'stage_budget' | 'rate_limited' (all resumable by re-running) */
 const stoppedOf = (row) => { try { return JSON.parse(row.output || 'null')?.stopped ?? null; } catch { return null; } };
 const sleep = (ms, signal) => new Promise((res, rej) => { const t = setTimeout(res, ms); signal?.addEventListener('abort', () => { clearTimeout(t); rej(new AbortedError()); }, { once: true }); });
 
@@ -172,7 +172,7 @@ export class StageRunner {
           const r = await this.run(n, { sourceId: sid, force: force === true || (Array.isArray(force) && force.includes(n)), overrides, signal, retries, extra: ex, scopeSuffix: ex._suffix ?? '' });
           const item = { stage: n, scope: sid, status: r.status, run_id: r.id, error: r.status === 'skipped' ? r.error : null };
           if (r.status === 'skipped') { bad.add(n); if (!badAll.has(n)) badAll.set(n, r.error); }
-          const part = partialOf(r); if (part) { item.partial = true; item.message = part; item.stopped = stoppedOf(r); bad.add(n); if (!badAll.has(n)) badAll.set(n, part); }
+          const part = partialOf(r); if (part) { item.partial = true; item.message = part; item.stopped = stoppedOf(r); if (item.stopped !== 'stage_budget') { bad.add(n); if (!badAll.has(n)) badAll.set(n, part); } }   // a stage that only used its share of the cap does not block later stages
           results.push(item); onItem?.(item);
         } catch (e) {
           if (isAbort(e)) throw e;
@@ -196,10 +196,10 @@ export class StageRunner {
         continue;
       }
       try {
-        const r = await this.run(n, { force: force === true || (Array.isArray(force) && force.includes(n)), overrides, signal, retries, extra: extra[n] ?? {} });
+        const r = await this.run(n, { force: force === true || (Array.isArray(force) && force.includes(n)), overrides, signal, retries, extra: extra[n] ?? {}, scopeSuffix: extra[n]?._suffix ?? '' });
         if (r.status === 'skipped') badAll.set(n, r.error);
         const item = { stage: n, scope: '', status: r.status, run_id: r.id, error: r.status === 'skipped' ? r.error : null };
-        const part = partialOf(r); if (part) { item.partial = true; item.message = part; item.stopped = stoppedOf(r); badAll.set(n, part); }
+        const part = partialOf(r); if (part) { item.partial = true; item.message = part; item.stopped = stoppedOf(r); if (item.stopped !== 'stage_budget') badAll.set(n, part); }
         results.push(item);
       }
       catch (e) { if (isAbort(e)) throw e; badAll.set(n, e.message); results.push({ stage: n, scope: '', status: 'failed', run_id: e.run?.id ?? null, error: e.message }); }

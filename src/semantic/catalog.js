@@ -150,35 +150,117 @@ export function setStatus(project, id, status) {
 }
 
 const better = (x, y) => ((x.origin === 'manual') !== (y.origin === 'manual') ? (x.origin === 'manual' ? x : y) : ((x.confidence ?? 0) >= (y.confidence ?? 0) ? x : y));
-export function mergeAssets(project, targetId, fromId, { actor = 'user' } = {}) {
+/**
+ * Merge `fromId` into `targetId`. Every merge is logged in catalog_merges with the data needed to undo it (see unmergeAssets).
+ * opts: { actor: 'user'|'system', auto: bool (made by discovery: status 'auto_merged'), evidence: object (why) }
+ */
+export function mergeAssets(project, targetId, fromId, { actor = 'user', auto = false, evidence = null } = {}) {
   const target = requireAsset(project, targetId), from = requireAsset(project, fromId);
   if (target.id === from.id) throw badRequest('cannot merge an asset with itself');
   if (family(target.type) !== family(from.type)) throw badRequest(`cannot merge ${from.type} into ${target.type}`);
-  let moved = 0, dropped = 0, images = 0;
+  let moved = 0, dropped = 0, images = 0, mergeId = null;
+  const undo = { links_moved: [], links_replaced: [], links_dropped: [], images: [], labels: [], children: [], aliases: [], target_before: { status: target.status, description: target.description, updated_at: target.updated_at }, from_before: { status: from.status, parent_id: from.parent_id } };
   project.db.tx(() => {
     for (const l of project.db.all('SELECT * FROM catalog_asset_links WHERE asset_id=?', from.id)) {
       const dup = project.db.get('SELECT * FROM catalog_asset_links WHERE asset_id=? AND shot_id=? AND role=?', target.id, l.shot_id, l.role);
-      if (!dup) { project.db.run('UPDATE catalog_asset_links SET asset_id=?, updated_at=? WHERE asset_id=? AND shot_id=? AND role=?', target.id, now(), from.id, l.shot_id, l.role); moved++; continue; }
+      if (!dup) { project.db.run('UPDATE catalog_asset_links SET asset_id=?, updated_at=? WHERE asset_id=? AND shot_id=? AND role=?', target.id, now(), from.id, l.shot_id, l.role); undo.links_moved.push({ shot_id: l.shot_id, role: l.role }); moved++; continue; }
       const keep = dup.state === 'unlinked' && l.state === 'active' ? l : (l.state === 'unlinked' ? dup : better(dup, l));
-      if (keep === l) { project.db.run('DELETE FROM catalog_asset_links WHERE asset_id=? AND shot_id=? AND role=?', target.id, l.shot_id, l.role); project.db.run('UPDATE catalog_asset_links SET asset_id=? WHERE asset_id=? AND shot_id=? AND role=?', target.id, from.id, l.shot_id, l.role); moved++; }
-      else { project.db.run('DELETE FROM catalog_asset_links WHERE asset_id=? AND shot_id=? AND role=?', from.id, l.shot_id, l.role); dropped++; }
+      if (keep === l) { project.db.run('DELETE FROM catalog_asset_links WHERE asset_id=? AND shot_id=? AND role=?', target.id, l.shot_id, l.role); project.db.run('UPDATE catalog_asset_links SET asset_id=? WHERE asset_id=? AND shot_id=? AND role=?', target.id, from.id, l.shot_id, l.role); undo.links_replaced.push({ shot_id: l.shot_id, role: l.role, target_row: dup }); moved++; }
+      else { project.db.run('DELETE FROM catalog_asset_links WHERE asset_id=? AND shot_id=? AND role=?', from.id, l.shot_id, l.role); undo.links_dropped.push(l); dropped++; }
     }
+    undo.images = project.db.all('SELECT id FROM catalog_asset_images WHERE asset_id=?', from.id).map((r) => r.id);
     images = project.db.run('UPDATE catalog_asset_images SET asset_id=? WHERE asset_id=?', target.id, from.id).changes;
+    undo.labels = project.db.all('SELECT type,label_norm FROM catalog_labels WHERE asset_id=?', from.id);
+    const nameKey = normLabel(from.name);
+    undo.name_label = { type: from.type, label_norm: nameKey, prev_asset: project.db.get('SELECT asset_id FROM catalog_labels WHERE type=? AND label_norm=?', from.type, nameKey)?.asset_id ?? null };
     project.db.run('UPDATE catalog_labels SET asset_id=? WHERE asset_id=?', target.id, from.id);
     mapLabel(project, from.type, from.name, target.id, { force: true });
+    undo.children = project.db.all('SELECT id FROM catalog_assets WHERE parent_id=?', from.id).map((r) => r.id);
     project.db.run('UPDATE catalog_assets SET parent_id=? WHERE parent_id=?', target.id, from.id);
     project.db.run('UPDATE catalog_assets SET merged_into=?, updated_at=? WHERE id=?', target.id, now(), from.id);
+    undo.aliases = project.db.all('SELECT id FROM catalog_assets WHERE merged_into=? AND id<>?', from.id, from.id).map((r) => r.id);
     project.db.run('UPDATE catalog_assets SET merged_into=? WHERE merged_into=?', target.id, from.id);   // flatten alias chains
     project.db.run(`UPDATE catalog_assets SET status=?, description=CASE WHEN description='' THEN ? ELSE description END, updated_at=? WHERE id=?`,
       target.status === 'confirmed' || from.status === 'confirmed' ? 'confirmed' : target.status, from.description, now(), target.id);
     project.db.run(`UPDATE catalog_merge_proposals SET status='accepted', updated_at=? WHERE (a_id=? AND b_id=?) OR (a_id=? AND b_id=?)`, now(), target.id, from.id, from.id, target.id);
     project.db.run(`DELETE FROM catalog_merge_proposals WHERE status='open' AND (a_id IN (?,?) OR b_id IN (?,?))`, target.id, from.id, target.id, from.id);
-    audit(project, { actor, op: 'asset.merge', entity_type: 'asset', entity_id: target.id, data: { from: from.id, into: target.id, links_moved: moved, links_dropped_as_duplicates: dropped, images_moved: images } });
+    const t = now();
+    mergeId = Number(project.db.run('INSERT INTO catalog_merges(target_id,from_id,type,kind,status,evidence,undo,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', target.id, from.id, target.type, auto ? 'auto' : 'manual', auto ? 'auto_merged' : 'merged', j(evidence), j(undo), t, t).lastInsertRowid);
+    audit(project, { actor, op: auto ? 'asset.auto_merge' : 'asset.merge', entity_type: 'asset', entity_id: target.id, data: { from: from.id, into: target.id, merge_id: mergeId, ...(auto ? { status: 'auto_merged', evidence } : {}), links_moved: moved, links_dropped_as_duplicates: dropped, images_moved: images } });
   });
-  changed(project, 'merge', [target.id, from.id], { into: target.id, from: from.id });
+  changed(project, auto ? 'auto_merge' : 'merge', [target.id, from.id], { into: target.id, from: from.id });
   return assetView(project, assetRow(project, target.id), { detail: true });
 }
 
+export function mergeView(project, m) {
+  const a = (id) => { const r = assetRow(project, id); return r ? { id: r.id, name: r.name, type: r.type, status: r.status, merged_into: r.merged_into } : { id, name: null }; };
+  return { id: m.id, kind: m.kind, status: m.status, type: m.type, target: a(m.target_id), from: a(m.from_id), evidence: unj(m.evidence, {}), created_at: m.created_at, updated_at: m.updated_at };
+}
+/** the "recently auto-merged" review list (newest first). status: auto_merged (default) | undone | kept | merged | all */
+export function listMerges(project, { status = 'auto_merged', kind, limit = 200 } = {}) {
+  const w = [], p = [];
+  if (status && status !== 'all') { w.push('status=?'); p.push(status); }
+  if (kind) { w.push('kind=?'); p.push(kind); }
+  return project.db.all(`SELECT * FROM catalog_merges ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`, ...p, Math.min(Number(limit) || 200, 1000)).map((m) => mergeView(project, m));
+}
+/** the user accepts an auto merge as correct: it stays merged and leaves the review list */
+export function keepMerge(project, mergeId) {
+  const m = project.db.get('SELECT * FROM catalog_merges WHERE id=?', Number(mergeId));
+  if (!m) throw notFound(`Merge ${mergeId}`);
+  if (m.status !== 'auto_merged') throw conflict(`merge is ${m.status}`);
+  project.db.run(`UPDATE catalog_merges SET status='kept', updated_at=? WHERE id=?`, now(), m.id);
+  audit(project, { op: 'asset.merge_keep', entity_type: 'asset', entity_id: m.target_id, data: { merge_id: m.id, from: m.from_id } });
+  return mergeView(project, project.db.get('SELECT * FROM catalog_merges WHERE id=?', m.id));
+}
+/**
+ * Undo a merge (manual or automatic): by merge id, or by { target, from }. Restores the absorbed asset with its links, images, labels and
+ * aliases, and records a USER-dismissed proposal for the pair so neither discovery nor auto-merge proposes it again.
+ */
+export function unmergeAssets(project, { mergeId, target, from } = {}) {
+  let m;
+  if (mergeId != null) m = project.db.get('SELECT * FROM catalog_merges WHERE id=?', Number(mergeId));
+  else if (target && from) m = project.db.get(`SELECT * FROM catalog_merges WHERE status IN ('merged','auto_merged','kept') AND from_id=? AND target_id IN (?,?) ORDER BY id DESC LIMIT 1`, from, target, resolveId(project, target));
+  if (!m) throw notFound('Merge record (only merges made by this version of the app are undoable)');
+  if (m.status === 'undone') throw conflict('merge was already undone');
+  const u = unj(m.undo, null);
+  if (!u) throw badRequest('this merge has no undo data');
+  const from_ = assetRow(project, m.from_id), tgt = assetRow(project, m.target_id);
+  if (!from_ || !tgt) throw notFound('merged assets no longer exist');
+  if (from_.merged_into !== m.target_id && from_.merged_into !== resolveId(project, m.target_id)) throw conflict(`${m.from_id} is no longer merged into ${m.target_id} (it was merged again later); undo the later merge first`);
+  const t = now();
+  project.db.tx(() => {
+    project.db.run('UPDATE catalog_assets SET merged_into=NULL, status=?, parent_id=?, updated_at=? WHERE id=?', u.from_before.status, u.from_before.parent_id, t, from_.id);
+    const holder = () => resolveId(project, m.target_id);
+    for (const l of [...u.links_moved, ...u.links_replaced]) {
+      project.db.run('UPDATE catalog_asset_links SET asset_id=?, updated_at=? WHERE asset_id IN (?,?) AND shot_id=? AND role=?', from_.id, t, m.target_id, holder(), l.shot_id, l.role);
+    }
+    for (const l of u.links_replaced) {
+      const r = l.target_row;
+      project.db.run(`INSERT OR REPLACE INTO catalog_asset_links(asset_id,shot_id,role,confidence,basis,bbox,origin,state,mention_key,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, r.asset_id, r.shot_id, r.role, r.confidence, r.basis, r.bbox, r.origin, r.state, r.mention_key, r.updated_at);
+    }
+    for (const r of u.links_dropped) {
+      project.db.run(`INSERT OR REPLACE INTO catalog_asset_links(asset_id,shot_id,role,confidence,basis,bbox,origin,state,mention_key,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, r.asset_id, r.shot_id, r.role, r.confidence, r.basis, r.bbox, r.origin, r.state, r.mention_key, r.updated_at);
+    }
+    for (const id of u.images) project.db.run('UPDATE catalog_asset_images SET asset_id=? WHERE id=?', from_.id, id);
+    for (const lb of u.labels) project.db.run('UPDATE catalog_labels SET asset_id=? WHERE type=? AND label_norm=?', from_.id, lb.type, lb.label_norm);
+    if (u.name_label) {
+      const { type, label_norm, prev_asset } = u.name_label;
+      if (prev_asset) project.db.run('UPDATE catalog_labels SET asset_id=? WHERE type=? AND label_norm=?', prev_asset, type, label_norm);
+      else if (label_norm) project.db.run('INSERT INTO catalog_labels(type,label_norm,asset_id) VALUES (?,?,?) ON CONFLICT(type,label_norm) DO UPDATE SET asset_id=excluded.asset_id', type, label_norm, from_.id);
+    }
+    for (const id of u.children) project.db.run('UPDATE catalog_assets SET parent_id=? WHERE id=?', from_.id, id);
+    for (const id of u.aliases) project.db.run('UPDATE catalog_assets SET merged_into=? WHERE id=?', from_.id, id);
+    project.db.run('UPDATE catalog_assets SET status=?, description=?, updated_at=? WHERE id=?', u.target_before.status, u.target_before.description, t, tgt.id);
+    const [a, b] = m.target_id < m.from_id ? [m.target_id, m.from_id] : [m.from_id, m.target_id];
+    const ex = project.db.get('SELECT id FROM catalog_merge_proposals WHERE a_id=? AND b_id=?', a, b);
+    if (ex) project.db.run(`UPDATE catalog_merge_proposals SET status='dismissed', dismissed_by='user', updated_at=? WHERE id=?`, t, ex.id);
+    else project.db.run(`INSERT INTO catalog_merge_proposals(type,a_id,b_id,score,rationale,method,llm_verdict,status,dismissed_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'dismissed','user',?,?)`, m.type, a, b, 0, j({ note: 'unmerged by the user' }), 'user', null, t, t);
+    project.db.run(`UPDATE catalog_merges SET status='undone', updated_at=? WHERE id=?`, t, m.id);
+    audit(project, { op: 'asset.unmerge', entity_type: 'asset', entity_id: m.target_id, data: { merge_id: m.id, restored: m.from_id, was: m.status } });
+  });
+  changed(project, 'unmerge', [m.target_id, m.from_id], { from: m.from_id, into: m.target_id });
+  return { merge: mergeView(project, project.db.get('SELECT * FROM catalog_merges WHERE id=?', m.id)), target: assetView(project, assetRow(project, m.target_id), { detail: true }), restored: assetView(project, assetRow(project, m.from_id), { detail: true }) };
+}
 export function splitAsset(project, id, { shots, name, role } = {}) {
   const a = requireAsset(project, id);
   if (!Array.isArray(shots) || !shots.length) throw badRequest('shots (array of shot ids) required');

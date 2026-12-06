@@ -12,6 +12,9 @@ export const DEFAULT_CONFIG = {
     preroll: 1,             // seconds decoded before a range so the first frame has a predecessor
     fades: { enabled: true, black_luma: 16, min_black_frames: 2, contrast_luma: 40 },
     dissolves: { enabled: true, threshold: 20, lag_seconds: 0.4, path_ratio: 0.6, contrast: 2.5 },
+    // second deterministic pass: finds hard cuts scdet misses inside dark / low-contrast shots (luminance-normalised frame distance spikes
+    // with stable content on both sides) and drops scdet cuts that are only a changing background behind a static subject (time-lapse)
+    refine: { enabled: true, min_shot_seconds: 0.5, width: 64, spike_ratio: 4, min_distance: 0.5, stable_frames: 4, stable_ratio: 0.5, timelapse_guard: true, guard_max_score: 40, guard_static_fraction: 0.15, guard_window: 2, guard_min_cluster: 2 },
   },
   frames: {
     positions: [0, 0.25, 0.5, 0.75, 1],   // fractions of the usable interval
@@ -33,6 +36,11 @@ export const DEFAULT_CONFIG = {
   ai: {
     selection: {},          // { image_analysis: {provider:'id', model:'name'}, text_generation: ..., speech_transcription: ..., image_embedding: ..., text_embedding: ..., video_analysis: ... }
     limits: { total_usd: null, monthly_usd: null, max_calls: null, max_tokens: null },   // per-project caps (null = none); max_calls/max_tokens apply to subscription CLI providers; global caps live in the user-level providers file
+    // share of the REMAINING cap each stage of one `run --ai` may use (cumulative: a stage may also use what earlier stages left over), so analyze cannot starve downstream stages
+    reserve: { analyze: 0.55, transcribe: 0.05, assets_discover: 0.15, locations_consolidate: 0.1, scenes_identify: 0.15 },
+    // wall-clock model of subscription CLI calls: seconds = base + per_image * images (calibrated on codex-cli: ~105 s for a 4-shot call with ~13 images).
+    // With learn on, the model is scaled by the ratio actual/predicted over the last learn_window successful calls (needs learn_min_calls).
+    timing: { image_base_seconds: 20, seconds_per_image: 6.5, text_seconds: null, learn: true, learn_min_calls: 3, learn_window: 40 },
   },
   analyze: {
     max_frames: 5,          // frames sent per shot (after redundancy removal), temporal order
@@ -45,16 +53,33 @@ export const DEFAULT_CONFIG = {
     tokens_per_image: null, // override the image token estimate (null = OpenAI tile formula)
     repair: true,           // one repair attempt on invalid JSON/schema
     concurrency: 2,
+    // ---- continuity: a running "known entities" list (canonical labels + short descriptors, reference frames of the most frequent ones)
+    // is sent with every later batch so labels stay stable across batches. Needs sequential batches (see continuity_sequential).
+    continuity: true,
+    continuity_sequential: true,   // true = batches run one after another in time order (slower, consistent); false = concurrency applies, entities only from finished batches
+    continuity_epoch: 1,           // bump to force re-analysis with a fresh continuity context (part of the cache key; the evolving list itself is not)
+    continuity_max_characters: 20, continuity_max_locations: 16, continuity_max_props: 10,
+    continuity_ref_images: 3,      // reference frames (cast-hint images first, then the most frequent named/recurring characters) sent per call
+    cast: [],                      // optional cast hints: [{ name, description?, images?: [absolute path or project-relative path] }]
   },
   assets: {
     llm: 'auto',            // 'auto' = use text_generation when selected | 'off'
     propose_threshold: 0.6, // merge proposal when combined similarity >= this
     llm_band: 0.45,         // pairs scoring in [llm_band, 1] are sent to the LLM when available
-    llm_max_pairs: 40,
+    llm_max_pairs: 120,
+    llm_batch_size: 20,     // candidate pairs compared per text-generation call (answers are keyed by pair id)
     min_confidence: 0.2,    // ignore mentions below this analysis confidence
     text_embedding_weight: 0.5,
+    image_verify: 'auto',   // 'auto' = once a text_generation provider drives the comparison, ambiguous pairs are re-checked with reference frames when an image_analysis provider is selected | 'off'
+    image_verify_pairs: 6,  // pairs per image-aware call (each pair sends image_frames_per_asset frames per side)
+    image_frames_per_asset: 2,
+    auto_merge: true,       // merge automatically ONLY on an LLM 'same' verdict >= auto_merge_confidence plus a second signal (see docs); always logged + undoable
+    auto_merge_confidence: 0.9,
+    auto_merge_visual: 0.6, // visual-feature similarity that counts as the second signal for characters/locations
+    crowd: 'single',        // entity_kind 'crowd' never creates characters: 'single' = one "Crowd" background_element asset | 'skip'
+    extra_policy: 'skip_single',   // entity_kind 'extra': 'keep' | 'skip_single' (only extras seen in >= 2 shots become assets) | 'skip'
   },
-  locations: { llm: 'auto', min_relations: 2, min_elements: 3 },
+  locations: { llm: 'auto', min_relations: 2, min_elements: 3, llm_batch_size: 8 },
   scenes: {
     threshold: 0.5,         // boundary when the weighted score >= threshold
     lookback: 4,            // shots compared back (handles A-B-A-B intercutting)
@@ -65,6 +90,14 @@ export const DEFAULT_CONFIG = {
     llm: 'auto',            // 'auto' = summaries + uncertain-boundary adjudication via text_generation | 'off'
     llm_margin: 0.1,        // adjudicate boundaries whose score is within threshold +- margin
     llm_min_confidence: 0.7,
+    min_signals: 2,         // a boundary needs this many available signals with evidence >= signal_evidence (a lone strong signal is not enough)
+    signal_evidence: 0.6,
+    min_scene_shots: 3,     // a scene shorter than BOTH min_scene_shots and min_scene_seconds is merged into its more similar neighbour
+    min_scene_seconds: 6,
+    location_max_unique_ratio: 0.5,   // when more than this share of shots has its own location asset the location signal is unreliable and its weight is scaled down
+    location_unreliable_scale: 0.25,
+    llm_window: 8,          // ambiguous boundaries adjudicated per call
+    llm_batch: 8,           // scene titles/summaries per call
   },
   transcribe: {
     chunk_seconds: 600, overlap_seconds: 5, language: null, prompt: null, temperature: 0,
@@ -73,7 +106,7 @@ export const DEFAULT_CONFIG = {
 };
 
 /** keys that never influence cache validity */
-const NON_HASH = { frames: ['concurrency'], pipeline: ['concurrency', 'retries'], analyze: ['concurrency', 'expected_output_tokens'], transcribe: ['concurrency'], ai: ['limits'] };
+const NON_HASH = { frames: ['concurrency'], pipeline: ['concurrency', 'retries'], analyze: ['concurrency', 'expected_output_tokens', 'continuity_sequential', 'continuity_max_characters', 'continuity_max_locations', 'continuity_max_props', 'continuity_ref_images'], transcribe: ['concurrency'], ai: ['limits', 'reserve', 'timing'] };
 
 export function configFor(settings, section, overrides) {
   const base = deepMerge(DEFAULT_CONFIG[section] ?? {}, settings?.[section]);
@@ -82,6 +115,7 @@ export function configFor(settings, section, overrides) {
 export function configHash(section, cfg) {
   const c = { ...cfg };
   for (const k of NON_HASH[section] || []) delete c[k];
+  if (section === 'detect' && !c.refine?.enabled) delete c.refine;   // a disabled refine pass never changes results: keep existing detect caches valid
   return hashObject(c);
 }
 
@@ -116,6 +150,40 @@ export function validateSettings(patch) {
   if (sc) {
     if (sc.threshold != null && !(sc.threshold > 0 && sc.threshold <= 1)) throw badRequest('scenes.threshold must be in (0,1]');
     if (sc.lookback != null && !(Number.isInteger(sc.lookback) && sc.lookback >= 1 && sc.lookback <= 20)) throw badRequest('scenes.lookback must be an integer 1..20');
+    if (sc.min_signals != null && !(Number.isInteger(sc.min_signals) && sc.min_signals >= 1 && sc.min_signals <= 8)) throw badRequest('scenes.min_signals must be an integer 1..8');
+    for (const k of ['min_scene_shots', 'llm_window', 'llm_batch']) if (sc[k] != null && !(Number.isInteger(sc[k]) && sc[k] >= 1 && sc[k] <= 100)) throw badRequest(`scenes.${k} must be an integer >= 1`);
+    if (sc.min_scene_seconds != null && !(sc.min_scene_seconds >= 0)) throw badRequest('scenes.min_scene_seconds must be >= 0');
+  }
+  const an = patch.analyze;
+  if (an) {
+    if (an.cast != null) {
+      if (!Array.isArray(an.cast) || an.cast.length > 50) throw badRequest('analyze.cast must be an array of at most 50 entries');
+      for (const c of an.cast) {
+        if (!c || typeof c.name !== 'string' || !c.name.trim()) throw badRequest('analyze.cast[].name must be a non-empty string');
+        if (c.description != null && typeof c.description !== 'string') throw badRequest('analyze.cast[].description must be a string');
+        if (c.images != null && (!Array.isArray(c.images) || c.images.length > 4 || c.images.some((x) => typeof x !== 'string' || !x))) throw badRequest('analyze.cast[].images must be an array of at most 4 file paths');
+      }
+    }
+    for (const k of ['continuity', 'continuity_sequential']) if (an[k] != null && typeof an[k] !== 'boolean') throw badRequest(`analyze.${k} must be true or false`);
+    for (const k of ['continuity_max_characters', 'continuity_max_locations', 'continuity_max_props', 'continuity_ref_images', 'continuity_epoch']) if (an[k] != null && !(Number.isInteger(an[k]) && an[k] >= 0 && an[k] <= 200)) throw badRequest(`analyze.${k} must be an integer 0..200`);
+  }
+  const as = patch.assets;
+  if (as) {
+    if (as.crowd != null && !['single', 'skip'].includes(as.crowd)) throw badRequest('assets.crowd must be single|skip');
+    if (as.extra_policy != null && !['keep', 'skip_single', 'skip'].includes(as.extra_policy)) throw badRequest('assets.extra_policy must be keep|skip_single|skip');
+    if (as.image_verify != null && !['auto', 'off'].includes(as.image_verify)) throw badRequest('assets.image_verify must be auto|off');
+    for (const k of ['auto_merge_confidence', 'auto_merge_visual']) if (as[k] != null && !(as[k] >= 0 && as[k] <= 1)) throw badRequest(`assets.${k} must be in [0,1]`);
+    for (const k of ['llm_batch_size', 'image_verify_pairs', 'image_frames_per_asset']) if (as[k] != null && !(Number.isInteger(as[k]) && as[k] >= 1 && as[k] <= 60)) throw badRequest(`assets.${k} must be an integer 1..60`);
+  }
+  const rf = patch.detect?.refine;
+  if (rf != null && (typeof rf !== 'object' || Array.isArray(rf))) throw badRequest('detect.refine must be an object');
+  if (patch.ai?.timing != null) {
+    const t = patch.ai.timing;
+    if (t === null || typeof t !== 'object' || Array.isArray(t) || Object.entries(t).some(([k, v]) => (k === 'learn' ? typeof v !== 'boolean' : v !== null && !(typeof v === 'number' && v >= 0)))) throw badRequest('ai.timing must be an object of non-negative numbers (image_base_seconds, seconds_per_image, text_seconds, learn_min_calls, learn_window) and the boolean learn');
+  }
+  if (patch.ai?.reserve != null) {
+    const r = patch.ai.reserve;
+    if (r === null || typeof r !== 'object' || Array.isArray(r) || Object.values(r).some((v) => !(typeof v === 'number' && v >= 0))) throw badRequest('ai.reserve must map stage names to non-negative numbers (shares of the remaining cap)');
   }
   const tr = patch.transcribe;
   if (tr) {

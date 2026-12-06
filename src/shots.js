@@ -113,13 +113,13 @@ export function applyDetection(project, sourceId, { boundaries, range = null, de
       const ex = assign[k];
       const fields = {
         transition_in: iv.b ? iv.b.in_type : 'start', transition_out: iv.nb ? iv.nb.out_type : 'end',
-        detection_score: iv.b ? round6(iv.b.strength) : 1, raw_scores: rawFor(iv.b), detector,
+        detection_score: iv.b ? round6(iv.b.strength) : 1, raw_scores: rawFor(iv.b), detector: iv.b?.detector ?? detector,
       };
       if (ex) {
         if (LOCKED.includes(ex.review_status)) return;
         const geom = Math.abs(ex.end - iv.end) > EPS;
         project.db.run(`UPDATE shots SET end=?, duration=?, transition_in=?, transition_out=?, detection_score=?, raw_scores=?, detector=?, params=?, revision=revision+?, updated_at=? WHERE id=?`,
-          iv.end, round6(iv.end - iv.start), fields.transition_in, fields.transition_out, fields.detection_score, j(fields.raw_scores), detector, j(params), geom ? 1 : 0, now(), ex.id);
+          iv.end, round6(iv.end - iv.start), fields.transition_in, fields.transition_out, fields.detection_score, j(fields.raw_scores), fields.detector, j(params), geom ? 1 : 0, now(), ex.id);
         if (geom) touched.push(ex.id);
       } else {
         const id = project.nextId('shot');

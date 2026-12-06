@@ -13,8 +13,11 @@ import { textTokens } from './estimate-util.js';
 import { normLabel } from './catalog.js';
 import { locationAssets, storedProfile, buildLocationProfile } from './locations.js';
 import * as P from '../prompts/analyze_shot.js';
-import * as CMP from '../prompts/compare_assets.js';
-import * as SC from '../prompts/scene_refine.js';
+import * as CMPB from '../prompts/compare_assets_batch.js';
+import * as SB from '../prompts/scene_batch.js';
+import { callSeconds } from './timing.js';
+import { selectShots, filterFrom, hasFilter } from '../util/selection.js';
+import { remainingCaps, stageWindows } from '../providers/spend.js';
 import { AI_STAGES } from '../stages/index.js';
 
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
@@ -27,19 +30,33 @@ function costOf(client, rec, q, calls) {
 }
 const base = (stage, capability, client) => ({ stage, capability, configured: !!client, provider: client?.record.id ?? null, model: client?.model ?? null, billing_mode: client?.subscription ? 'subscription' : 'metered', calls: 0, input_tokens: 0, output_tokens: 0, images: 0, audio_seconds: 0, est_seconds: 0, units: {}, assumptions: [] });
 
-/** subscription CLI providers: add the fixed per-call overhead and a time estimate to a one-call-per-item estimate */
-function applySubscription(e, client, { callImages = null } = {}) {
+/**
+ * subscription CLI providers: add the fixed per-call overhead and a wall-clock estimate. `imagesPerCall` (0 = text-only) drives the time model
+ * (see timing.js: base + per image, scaled by what this project's recorded calls actually took).
+ */
+function applySubscription(e, client, project, { imagesPerCall = 0, concurrency = null } = {}) {
   if (!client?.subscription || !e.calls) return e;
   const rec = client.record, oh = client.overheadTokens;
   e.input_tokens += e.calls * oh;
-  const perCall = rec.seconds_per_call + (callImages ? 1.0 * (e.images / e.calls) : 0);
-  e.est_seconds = Math.round((e.calls * perCall) / Math.min(rec.concurrency ?? 1, e.calls));
-  e.assumptions.push(`subscription CLI (${rec.type}): ~${oh} tokens of fixed overhead per call (provider "overhead_tokens"); ~${rec.seconds_per_call} s per call${callImages ? ' + 1 s per image' : ''}, ${rec.concurrency ?? 1} call(s) at a time`,
+  const t = callSeconds(project, client, Math.round(imagesPerCall));
+  const conc = Math.max(1, Math.min(concurrency ?? rec.concurrency ?? 1, e.calls));
+  e.est_seconds = Math.round((e.calls * t.seconds) / conc);
+  e.seconds_per_call = Math.round(t.seconds);
+  e.assumptions.push(`subscription CLI (${rec.type}): ~${oh} tokens of fixed overhead per call (provider "overhead_tokens")`,
+    `time: ~${Math.round(t.seconds)} s per call (${t.basis}), ${conc} call(s) at a time`,
     'no per-token charge: usage counts against your plan\'s rate limits (see the call/token caps)');
   return e;
 }
+/** shot ids of a selection (null = everything) from { shots, shotIds, range } */
+export function selectionOf(project, o = {}) {
+  const f = filterFrom(project, o);
+  if (!hasFilter(f)) return { shotIds: null, range: null, count: project.db.get('SELECT COUNT(*) n FROM shots').n, total: project.db.get('SELECT COUNT(*) n FROM shots').n, filtered: false };
+  const rows = selectShots(project, { sourceIds: o.sourceIds, shotIds: f.shotIds, range: f.range });
+  return { shotIds: rows.map((r) => r.id), range: f.range ?? null, count: rows.length, total: project.db.get('SELECT COUNT(*) n FROM shots').n, filtered: true };
+}
 
-export function estimateAnalyze(project, { sourceIds, shotIds, force = false } = {}) {
+export function estimateAnalyze(project, { sourceIds, shotIds, force = false, ...rest } = {}) {
+  if (!shotIds && (rest.shots || rest.range)) shotIds = selectionOf(project, { ...rest, sourceIds }).shotIds;
   const config = project.config('analyze'), cfgHash = configHash('analyze', config);
   const client = optionalClient(project, 'image_analysis');
   const e = base('analyze', 'image_analysis', client);
@@ -60,15 +77,20 @@ export function estimateAnalyze(project, { sourceIds, shotIds, force = false } =
   }
   const batch = client?.batchSize ?? 1;
   const calls = Math.ceil(pending / batch);
+  // continuity: a known-entities block (~25 tokens per entity, bounded by the max_* knobs) and a few reference images ride along with every call
+  const cont = config.continuity !== false && calls > 0;
+  const contRefs = cont ? config.continuity_ref_images : 0;
+  if (cont) { inTok += calls * (150 + 25 * Math.min(config.continuity_max_characters + config.continuity_max_locations + config.continuity_max_props, 8 + pending)) + calls * contRefs * (client?.subscription ? 700 : 600); images += calls * contRefs; }
   Object.assign(e, { calls, input_tokens: inTok, output_tokens: pending * config.expected_output_tokens, images, units: { shots_total: shots.length, to_analyze: pending, cached, no_frames: noFrames, ...(batch > 1 ? { batch_size: batch, calls } : {}) } });
   e.assumptions.push(`${config.image === 'thumb' ? 'thumbnail' : 'full-size'} frames, at most ${config.max_frames} per shot after perceptual-hash redundancy removal`,
     `image tokens: ${config.tokens_per_image ? config.tokens_per_image + ' per image (configured)' : `OpenAI tile formula for detail "${config.detail}"`}; prompt ~${textTokens(P.system) + 220} tokens`,
     `output: ${config.expected_output_tokens} tokens per shot (analyze.expected_output_tokens)`, 'repair retries (at most one extra text-only call per shot with invalid output) are not included');
+  if (cont) e.assumptions.push(`continuity context on: known-entities list + up to ${contRefs} reference image(s) per call; batches run ${config.continuity_sequential ? 'one after another (sequential: each batch sees the entities found so far; this costs wall-clock time versus concurrency ' + (client?.record?.concurrency ?? 1) + ')' : 'concurrently (batches do not see each other)'}`);
   if (batch > 1) e.assumptions.push(`${batch} shots per call (provider "batch_size"); shots a batch answer misses or gets wrong are retried one by one and are not included`);
   if (edge) e.assumptions.push(`frames downscaled to at most ${edge}px on the longest edge (provider "max_image_edge")`);
   if (noFrames) e.assumptions.push(`${noFrames} shot(s) have no frames and cannot be analysed until frames are extracted`);
   Object.assign(e, costOf(client, null, { inputTokens: inTok, outputTokens: e.output_tokens, images }, client?.subscription ? calls : pending));
-  return applySubscription(e, client, { callImages: true });
+  return applySubscription(e, client, project, { imagesPerCall: calls ? images / calls : 0, concurrency: cont && config.continuity_sequential ? 1 : null });
 }
 
 export function estimateTranscribe(project, { sourceIds, force = false } = {}) {
@@ -95,56 +117,89 @@ export function estimateTranscribe(project, { sourceIds, force = false } = {}) {
   return e;
 }
 
+const imageFramesTokens = (client) => (client?.subscription ? 700 : 600);
 export function estimateDiscover(project, opts = {}) {
   const config = project.config('assets');
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation');
   const e = base('assets_discover', 'text_generation', llm);
-  const mentions = extractMentions(project, config.min_confidence);
+  const sel = selectionOf(project, opts);
+  const mentions = extractMentions(project, config.min_confidence, { crowd: config.crowd, extraPolicy: config.extra_policy, shotIds: sel.shotIds ?? undefined });
   const groups = new Map();
   for (const m of mentions) { const k = `${m.type}|${m.key}`; if (!groups.has(k)) groups.set(k, { type: m.type, key: m.key }); }
   const list = [...groups.values()];
   let pairs = 0;
   for (let i = 0; i < list.length; i++) for (let k = i + 1; k < list.length; k++) if (list[i].type === list[k].type && labelSimilarity(list[i].key, list[k].key) >= config.llm_band) pairs++;
-  const calls = llm ? Math.min(config.llm_max_pairs, pairs) : 0;
-  const per = textTokens(CMP.system) + 350;
-  Object.assign(e, { calls, input_tokens: calls * per, output_tokens: calls * 80, units: { mentions: mentions.length, label_clusters: list.length, candidate_pairs_by_label: pairs, llm_pairs: calls } });
-  e.assumptions.push('deterministic clustering and scoring are free (no provider calls)', llm ? `LLM comparison only for pairs whose LABEL similarity is >= ${config.llm_band} (visual evidence can add more pairs, so this is a lower bound), at most ${config.llm_max_pairs}` : 'no text_generation provider selected (or assets.llm = off): deterministic proposals only',
-    `~${per} input / 80 output tokens per compared pair`);
-  const imgc = optionalClient(project, 'image_embedding');
-  if (imgc) { const shots = new Set(mentions.map((m) => m.shot_id)).size; e.assumptions.push(`image_embedding ${imgc.id} selected: ~${shots * 3} image embeddings (3 frames per linked shot) are not included in this figure`); }
+  const llmPairs = llm ? Math.min(config.llm_max_pairs, pairs) : 0;
+  const calls = llmPairs ? Math.ceil(llmPairs / config.llm_batch_size) : 0;
+  const per = Math.ceil(textTokens(CMPB.system) / Math.max(1, config.llm_batch_size)) + 330;
+  // ambiguous pairs get a second look with reference frames (several pairs per call) when an image provider is selected
+  const imgc = llm && config.image_verify !== 'off' ? optionalClient(project, 'image_analysis') : null;
+  const amb = imgc ? Math.ceil(llmPairs * 0.5) : 0, imgCalls = amb ? Math.ceil(amb / config.image_verify_pairs) : 0, imgPerCall = Math.min(amb, config.image_verify_pairs) * 2 * config.image_frames_per_asset;
+  Object.assign(e, { calls: calls + imgCalls, input_tokens: llmPairs * per + imgCalls * (500 + imgPerCall * imageFramesTokens(imgc)), output_tokens: llmPairs * 70 + amb * 70, images: imgCalls * imgPerCall,
+    units: { shots: sel.count, mentions: mentions.length, label_clusters: list.length, candidate_pairs_by_label: pairs, llm_pairs: llmPairs, text_calls: calls, image_verify_calls: imgCalls } });
+  e.assumptions.push('deterministic clustering and scoring are free (no provider calls)',
+    llm ? `LLM comparison only for pairs whose LABEL similarity is >= ${config.llm_band} (visual evidence can add more pairs, so this is a lower bound), at most ${config.llm_max_pairs}, ${config.llm_batch_size} pairs per call` : 'no text_generation provider selected (or assets.llm = off): deterministic proposals only, nothing is auto-merged',
+    llm ? `auto-merge only for LLM "same" >= ${config.auto_merge_confidence} confidence with a second signal (assets.auto_merge = ${config.auto_merge}); every merge is listed for review and undoable` : 'no auto-merge without an LLM verdict',
+    ...(imgc ? [`image verification assumed for ~50% of the pairs (${config.image_verify_pairs} pairs x ${config.image_frames_per_asset} frames per side per call); location pairs are verified in locations_consolidate, not here`] : []));
+  const emb = optionalClient(project, 'image_embedding');
+  if (emb) { const shots = new Set(mentions.map((m) => m.shot_id)).size; e.assumptions.push(`image_embedding ${emb.id} selected: ~${shots * 3} image embeddings (3 frames per linked shot) are not included in this figure`); }
+  if (sel.filtered) e.assumptions.push(`selection: ${sel.count} of ${sel.total} shots`);
   Object.assign(e, costOf(llm, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, calls));
-  return applySubscription(e, llm);
+  if (llm?.subscription) { applySubscription(e, llm, project, { imagesPerCall: 0 }); if (imgCalls) e.est_seconds += Math.round(imgCalls * callSeconds(project, imgc, imgPerCall).seconds); }
+  return e;
 }
-export function estimateLocations(project) {
-  const config = project.config('locations');
+export function estimateLocations(project, opts = {}) {
+  const config = project.config('locations'), acfg = project.config('assets');
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation');
   const e = base('locations_consolidate', 'text_generation', llm);
-  let locs = locationAssets(project);
+  const sel = selectionOf(project, opts);
+  const locs = locationAssets(project);
   let n = 0;
-  if (!locs.length) n = new Set(extractMentions(project).filter((m) => m.type === 'location').map((m) => m.key)).size;
+  if (!locs.length) n = new Set(extractMentions(project, undefined, { shotIds: sel.shotIds ?? undefined }).filter((m) => m.type === 'location').map((m) => m.key)).size;
   else for (const a of locs) { const live = buildLocationProfile(project, a.id, { minRelations: config.min_relations, minElements: config.min_elements }); const st = storedProfile(project, a.id); if (!(st && st.stored_hash === live.input_hash && st.description_by !== 'deterministic')) n++; }
-  const calls = llm ? n : 0;
-  Object.assign(e, { calls, input_tokens: calls * 700, output_tokens: calls * 220, units: { locations: locs.length || n, to_describe: n } });
-  e.assumptions.push(llm ? '~700 input / 220 output tokens per location description' : 'no text_generation provider: deterministic structured descriptions (free)');
-  Object.assign(e, costOf(llm, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, calls));
-  return applySubscription(e, llm);
+  // location merge proposals (made by discovery) are image-verified before being auto-merged
+  const openLoc = project.db.get(`SELECT COUNT(*) n FROM catalog_merge_proposals WHERE status='open' AND type IN ('location','interior_location','exterior_location','set')`)?.n ?? 0;
+  const imgc = llm && acfg.image_verify !== 'off' ? optionalClient(project, 'image_analysis') : null;
+  const verifyPairs = imgc ? Math.min(openLoc, acfg.llm_max_pairs) : 0, verifyCalls = verifyPairs ? Math.ceil(verifyPairs / acfg.image_verify_pairs) : 0;
+  const imgPerCall = Math.min(verifyPairs, acfg.image_verify_pairs) * 2 * acfg.image_frames_per_asset;
+  const descCalls = llm ? Math.ceil(n / config.llm_batch_size) : 0;
+  Object.assign(e, { calls: descCalls + verifyCalls, input_tokens: n * (llm ? 650 : 0) + verifyCalls * (500 + imgPerCall * imageFramesTokens(imgc)), output_tokens: (llm ? n * 200 : 0) + verifyPairs * 70, images: verifyCalls * imgPerCall,
+    units: { locations: locs.length || n, to_describe: n, description_calls: descCalls, open_location_proposals: openLoc, image_verify_calls: verifyCalls } });
+  e.assumptions.push(llm ? `~650 input / 200 output tokens per location description, ${config.llm_batch_size} locations per call` : 'no text_generation provider: deterministic structured descriptions (free)',
+    ...(verifyCalls ? [`${openLoc} open location merge proposal(s) verified with reference frames (${acfg.image_verify_pairs} pairs per call), then auto-merged only when the image verdict is "same" >= ${acfg.auto_merge_confidence} and the two never share a shot`] : []),
+    'runs BEFORE scenes_identify: scenes use the consolidated location ids');
+  Object.assign(e, costOf(llm, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, e.calls));
+  if (llm?.subscription) {
+    // description calls are text-only; verification calls carry images: time them separately
+    e.calls = descCalls; applySubscription(e, llm, project, { imagesPerCall: 0 });
+    e.calls = descCalls + verifyCalls; e.input_tokens += verifyCalls * llm.overheadTokens;
+    if (verifyCalls) e.est_seconds += Math.round(verifyCalls * callSeconds(project, imgc, imgPerCall).seconds);
+  }
+  return e;
 }
-export function estimateScenes(project) {
+export function estimateScenes(project, opts = {}) {
   const config = project.config('scenes');
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation');
   const e = base('scenes_identify', 'text_generation', llm);
-  const shots = project.db.get('SELECT COUNT(*) n FROM shots').n;
-  const scenes = project.db.get('SELECT COUNT(*) n FROM scenes WHERE merged_into IS NULL').n || Math.max(1, Math.ceil(shots / 6));
-  const near = Math.ceil(Math.max(0, shots - 1) * 0.15);
-  const calls = llm ? near + scenes : 0;
-  Object.assign(e, { calls, input_tokens: llm ? near * (textTokens(SC.system) + 450) + scenes * (textTokens(SC.system) + 400) : 0, output_tokens: llm ? near * 60 + scenes * 120 : 0, units: { shots, scenes_estimated: scenes, boundary_adjudications_estimated: llm ? near : 0 } });
-  e.assumptions.push('boundary scoring is deterministic and free', llm ? `LLM adjudication assumed for ~15% of cuts (those within +-${config.llm_margin} of the threshold) and one title/summary call per scene` : 'no text_generation provider: no summaries, no adjudication');
-  Object.assign(e, costOf(llm, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, calls));
-  return applySubscription(e, llm);
+  const sel = selectionOf(project, opts);
+  const shots = sel.count;
+  const existing = sel.filtered ? 0 : project.db.get('SELECT COUNT(*) n FROM scenes WHERE merged_into IS NULL').n;
+  const scenes = existing || Math.max(1, Math.round(shots / Math.max(config.min_scene_shots * 1.5, 6)));
+  const near = Math.ceil(Math.max(0, shots - 1) * 0.12);
+  const bCalls = llm && near ? Math.ceil(near / config.llm_window) : 0, sCalls = llm ? Math.ceil(scenes / config.llm_batch) : 0;
+  Object.assign(e, { calls: bCalls + sCalls, input_tokens: llm ? near * 420 + scenes * 350 + (bCalls + sCalls) * textTokens(SB.system) : 0, output_tokens: llm ? near * 55 + scenes * 110 : 0,
+    units: { shots, scenes_estimated: scenes, ambiguous_boundaries_estimated: llm ? near : 0, boundary_calls: bCalls, summary_calls: sCalls } });
+  e.assumptions.push('boundary scoring (visual, character, location, audio, dialogue signals) is deterministic and free',
+    llm ? `LLM adjudication assumed for ~12% of cuts (those within +-${config.llm_margin} of the threshold), ${config.llm_window} per call, and ${config.llm_batch} scene summaries per call` : 'no text_generation provider: no summaries, no adjudication',
+    ...(sel.filtered ? [`selection: ${shots} of ${sel.total} shots`] : []));
+  Object.assign(e, costOf(llm, null, { inputTokens: e.input_tokens, outputTokens: e.output_tokens }, e.calls));
+  return applySubscription(e, llm, project, { imagesPerCall: 0 });
 }
 
 const FNS = { analyze: estimateAnalyze, transcribe: estimateTranscribe, assets_discover: estimateDiscover, locations_consolidate: estimateLocations, scenes_identify: estimateScenes };
 export function estimateStages(project, stages = AI_STAGES, opts = {}) {
+  const selection = selectionOf(project, opts);
+  opts = { ...opts, shotIds: selection.shotIds ?? undefined, range: undefined, shots: undefined };
   const list = stages.map((s) => { if (!FNS[s]) throw badRequest(`no estimate for stage "${s}" (AI stages: ${Object.keys(FNS).join(', ')})`); return FNS[s](project, opts); });
   const metered = list.filter((e) => e.billing_mode !== 'subscription'), subs = list.filter((e) => e.billing_mode === 'subscription' && e.calls > 0);
   const known = metered.filter((e) => e.calls > 0 && e.cost_usd != null).reduce((a, e) => a + e.cost_usd, 0);
@@ -164,8 +219,10 @@ export function estimateStages(project, stages = AI_STAGES, opts = {}) {
   const lim2 = spend.limits, su = spend.subscription;
   const caps = [['project', 'calls', lim2.project.max_calls, su.project.calls], ['project', 'tokens', lim2.project.max_tokens, su.project.tokens_in + su.project.tokens_out], ['global', 'calls', lim2.global.max_calls, su.global.calls], ['global', 'tokens', lim2.global.max_tokens, su.global.tokens]]
     .filter(([, , l]) => l != null).map(([scope, metric, limit, used]) => ({ scope, metric, limit, used, remaining: Math.max(0, limit - used), would_exceed: (metric === 'calls' ? total.subscription.calls : total.subscription.input_tokens + total.subscription.output_tokens) > limit - used }));
+  const cap_plan = capPlan(project, list, spend);
   return {
-    stages: list, total, currency: 'USD', unconfigured: list.filter((e) => e.calls > 0 && !e.configured).map((e) => ({ stage: e.stage, capability: e.capability })),
+    stages: list, total, currency: 'USD', selection: { shots: selection.count, of: selection.total, filtered: selection.filtered },
+    cap_plan, unconfigured: list.filter((e) => e.calls > 0 && !e.configured).map((e) => ({ stage: e.stage, capability: e.capability })),
     resolved: resolveAll(project), spend, remaining_budget_usd: minRemaining == null ? null : r6(minRemaining),
     within_caps: minRemaining == null ? true : (unknown.length ? null : known <= minRemaining + 1e-12),
     usage_caps: caps, within_usage_caps: caps.length ? !caps.some((c) => c.would_exceed) : true,
@@ -173,3 +230,37 @@ export function estimateStages(project, stages = AI_STAGES, opts = {}) {
   };
 }
 export { priceFor, getProviderRecord, normLabel, modelIdFor };
+
+/**
+ * Will the estimate fit the remaining caps? Each stage gets a cumulative window of the headroom (ai.reserve, see providers/spend.js); the plan lists the
+ * stages that will not fit entirely and a one-line resume hint. Without caps: { exceeds: false }.
+ */
+function capPlan(project, list, spend) {
+  const rem = remainingCaps(project, spend);
+  const active = list.filter((e) => e.calls > 0);
+  const need = (e) => ({ calls: e.billing_mode === 'subscription' ? e.calls : 0, tokens: e.billing_mode === 'subscription' ? e.input_tokens + e.output_tokens : 0, usd: e.billing_mode !== 'subscription' ? (e.cost_usd ?? 0) : 0 });
+  const metrics = ['calls', 'tokens', 'usd'].filter((m) => rem[m] != null);
+  if (!metrics.length || !active.length) return { has_caps: metrics.length > 0, exceeds: false, remaining: rem, stages: [], wont_fit: [], message: null };
+  const windows = stageWindows(project.config('ai').reserve ?? {}, active.map((e) => e.stage));
+  let used = { calls: 0, tokens: 0, usd: 0 };
+  const stages = active.map((e) => {
+    const n = need(e);
+    const lack = [];
+    const fitsM = {};
+    for (const m of metrics) {
+      const allowed = windows[e.stage] * rem[m];
+      // a stage that needs more than its window may still use what is left of the TOTAL headroom (windows only protect later stages)
+      const before = used[m]; used[m] += n[m];
+      const ok = before + n[m] <= allowed + 1e-9 || (used[m] <= rem[m] + 1e-9 && windows[e.stage] >= 1);
+      fitsM[m] = { need: n[m], window: Math.floor(allowed), used_before: before };
+      if (!ok) lack.push(m);
+    }
+    const overTotal = metrics.some((m) => used[m] > rem[m] + 1e-9);
+    return { stage: e.stage, fits: !lack.length && !overTotal, short_of: lack, ...fitsM };
+  });
+  const wont = stages.filter((x) => !x.fits).map((x) => x.stage);
+  const exceeds = metrics.some((m) => used[m] > rem[m] + 1e-9);
+  const parts = metrics.map((m) => `${m === 'usd' ? '$' : ''}${Math.round(m === 'usd' ? used[m] * 100 : used[m]) / (m === 'usd' ? 100 : 1)} ${m === 'usd' ? '' : m + ' '}needed vs ${m === 'usd' ? '$' : ''}${m === 'usd' ? rem[m].toFixed(2) : rem[m]} left`.replace(/\s+/g, ' ').trim());
+  return { has_caps: true, exceeds, remaining: rem, needed: used, stages, wont_fit: wont,
+    message: wont.length ? `Estimate exceeds the remaining cap (${parts.join('; ')}): ${wont.join(', ')} will not fully fit and will stop PARTIAL. Raise the cap, narrow the selection (--shots / --range) or re-run the stage later to resume.` : null };
+}

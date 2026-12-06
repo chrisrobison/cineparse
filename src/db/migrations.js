@@ -287,6 +287,22 @@ ALTER TABLE provider_calls ADD COLUMN billing_mode TEXT;   -- NULL/'metered' = p
 CREATE INDEX idx_calls_billing ON provider_calls(billing_mode);
 `,
   },
+  {
+    version: 4,
+    name: 'catalog_merge_log',
+    sql: `
+-- Every asset merge (manual or automatic) with the data needed to undo it. status: merged (manual) | auto_merged (made by discovery, awaiting review) | undone | kept (an auto merge the user acknowledged)
+CREATE TABLE catalog_merges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id TEXT NOT NULL, from_id TEXT NOT NULL, type TEXT,
+  kind TEXT NOT NULL, status TEXT NOT NULL,
+  evidence TEXT, undo TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_merges_status ON catalog_merges(status);
+CREATE INDEX idx_merges_target ON catalog_merges(target_id);
+`,
+  },
 ];
 
 export function migrate(db) {

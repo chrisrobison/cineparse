@@ -79,7 +79,8 @@ export async function startMock(opts = {}) {
     malformed: opts.malformed ?? null,          // fn(kind, n) -> string | null : replaces the chat answer content
     assertMovement: opts.assertMovement ?? false,   // behave like a hallucinating model: claim camera movement/action even from one frame
     wrongEnums: opts.wrongEnums ?? false,
-    compare: opts.compare ?? null,              // fn(promptText) -> verdict object
+    compare: opts.compare ?? null,              // fn(pairBlockText) -> verdict object (text comparison)
+    verify: opts.verify ?? null,                // fn(pairBlockText) -> verdict object (image-aware verification)
     scene: opts.scene ?? null,
     noUsage: opts.noUsage ?? false,
     transcribe: { speakers: false, rejectGranularities: false, ...(opts.transcribe ?? {}) },
@@ -101,9 +102,10 @@ export async function startMock(opts = {}) {
     let kind = 'other';
     if (/film production analyst/.test(sys)) kind = 'analysis';
     else if (/You repair JSON/.test(sys)) kind = 'repair';
+    else if (/by LOOKING at reference frames/.test(sys)) kind = 'verify';
     else if (/SAME character, location/.test(sys)) kind = 'compare';
-    else if (/consolidated description of ONE location/.test(sys)) kind = 'location';
-    else if (/narrative scenes/.test(sys)) kind = /Do the shots after the boundary/.test(text) ? 'scene_boundary' : 'scene_summary';
+    else if (/consolidated description of ONE location/.test(sys) || /consolidated location descriptions/.test(sys)) kind = 'location';
+    else if (/narrative scenes/.test(sys)) kind = /BOUNDARY CANDIDATES|Do the shots after the boundary/.test(text) ? 'scene_boundary' : 'scene_summary';
     state.chatKinds[kind] = (state.chatKinds[kind] ?? 0) + 1;
     const n = state.chatKinds[kind];
     let content;
@@ -119,7 +121,7 @@ export async function startMock(opts = {}) {
         shot_id: shotId,
         description: tag(`${row.location} with ${row.characters.join(' and ') || 'nobody'}`),
         location: { label: tag(row.location, 'inferred'), interior_exterior: tag(row.ie), view_direction: tag('unknown', 'unknown'), architecture: [tag(`${row.location} wall`)], furniture: [], entrances_exits: [], spatial_relations: [] },
-        characters: row.characters.map((c) => ({ label: tag(c, 'inferred'), position: tag('center'), expression: tag('neutral'), action: state.assertMovement || multi ? tag('standing', 'observed') : tag('unknown', 'unknown'), wardrobe: tag(`${first.name} outfit`) })),
+        characters: row.characters.map((c) => ({ entity_kind: /crowd|passers/i.test(c) ? 'crowd' : 'named', label: tag(c, 'inferred'), position: tag('center'), expression: tag('neutral'), action: state.assertMovement || multi ? tag('standing', 'observed') : tag('unknown', 'unknown'), wardrobe: tag(`${first.name} outfit`) })),
         camera: { framing: tag(infos.length ? 'medium' : 'unknown'), angle: tag('eye level'), movement: state.assertMovement || multi ? tag('pan') : tag('unknown', 'unknown'), lens_category: tag('normal', 'inferred') },
         lighting: { type: tag('artificial'), quality: tag('soft'), direction: tag('front') },
         time_of_day: tag(tod, 'inferred'), props: [], vehicles: [], foreground: tag('unknown', 'unknown'), background: tag(`${first.name} backdrop`), visual_effects: [], confidence: 0.8,
@@ -128,12 +130,24 @@ export async function startMock(opts = {}) {
       content._images = images.length;
     } else if (kind === 'repair') {
       content = { description: tag('repaired'), location: { label: tag('Repaired place') }, characters: [], camera: { framing: tag('medium'), angle: tag('eye_level'), movement: tag('unknown', 'unknown') }, lighting: { type: tag('unknown', 'unknown') }, time_of_day: tag('day') };
-    } else if (kind === 'compare') {
-      content = state.compare ? state.compare(text) : { verdict: 'uncertain', confidence: 0.5, reason: 'mock' };
-    } else if (kind === 'location') content = { description: 'MOCK consolidated description based on provided facts.' };
-    else if (kind === 'scene_boundary') content = state.scene?.boundary ? state.scene.boundary(text) : { same_scene: true, confidence: 0.9, reason: 'mock' };
-    else if (kind === 'scene_summary') content = state.scene?.summary ? state.scene.summary(text) : { title: 'Mock scene', summary: 'MOCK summary of the scene.' };
-    else content = { ok: true };
+    } else if (kind === 'compare' || kind === 'verify') {
+      // batched: one block per pair ("=== Pair p1 (type) ==="); the hook (state.compare / state.verify) sees the block text and answers one verdict
+      const hook = kind === 'verify' ? state.verify : state.compare;
+      const blocks = [...text.matchAll(/=== Pair (\S+) \([^)]*\) ===([\s\S]*?)(?=\n=== Pair |\n\nReturn the JSON object)/g)];
+      if (blocks.length) { state.pairsSeen = (state.pairsSeen ?? 0) + blocks.length; content = { results: blocks.map(([, pair, body]) => ({ pair, ...(hook ? hook(body) : { verdict: 'uncertain', confidence: 0.5, reason: 'mock' }) })) }; }
+      else content = hook ? hook(text) : { verdict: 'uncertain', confidence: 0.5, reason: 'mock' };
+    } else if (kind === 'location') {
+      const ids = [...text.matchAll(/=== Location (\S+?):/g)].map((m) => m[1]);
+      content = ids.length ? { results: ids.map((id) => ({ id, description: 'MOCK consolidated description based on provided facts.' })) } : { description: 'MOCK consolidated description based on provided facts.' };
+    } else if (kind === 'scene_boundary') {
+      const blocks = [...text.matchAll(/=== Boundary (\S+) ===([\s\S]*?)(?=\n=== Boundary |\n\nReturn )/g)];
+      const one = (body) => (state.scene?.boundary ? state.scene.boundary(body) : { same_scene: true, confidence: 0.9, reason: 'mock' });
+      content = blocks.length ? { results: blocks.map(([, id, body]) => ({ id, ...one(body) })) } : one(text);
+    } else if (kind === 'scene_summary') {
+      const blocks = [...text.matchAll(/=== Scene (\S+) ===([\s\S]*?)(?=\n=== Scene |\n\nReturn )/g)];
+      const one = (body) => (state.scene?.summary ? state.scene.summary(body) : { title: 'Mock scene', summary: 'MOCK summary of the scene.' });
+      content = blocks.length ? { results: blocks.map(([, id, body]) => ({ id, ...one(body) })) } : one(text);
+    } else content = { ok: true };
     let out = typeof content === 'string' ? content : JSON.stringify(content);
     if (state.malformed) { const m = state.malformed(kind, n); if (m !== null && m !== undefined) out = m; }
     return { kind, out, images: images.length };

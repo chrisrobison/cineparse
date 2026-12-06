@@ -31,3 +31,6 @@ export class RateLimitError extends ProviderError {
 }
 export const isRateLimited = (e) => e?.code === 'PROVIDER_RATE_LIMITED';
 export const isAuthError = (e) => e?.code === 'PROVIDER_AUTH';
+
+/** why a cap error stopped a stage: 'stage_budget' (the stage used its share of the cap, later stages still run) | 'usage_cap' (calls/tokens) | 'spend_cap' (USD) */
+export const stopKind = (e) => (e?.details?.reason === 'stage_budget' ? 'stage_budget' : e?.details?.metric ? 'usage_cap' : 'spend_cap');

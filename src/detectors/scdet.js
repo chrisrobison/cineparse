@@ -3,6 +3,7 @@
 // All timestamps are decoded PTS (settb=AVTB => exact microseconds), source timeline starting at 0.
 import { runFfmpeg, seekPosition } from '../ffmpeg.js';
 import { lowerBound, round6 } from '../util/time.js';
+import { scanNormalised, refineBoundaries } from './refine.js';
 
 const TW = 32, TH = 24, FRAME_BYTES = TW * TH;
 
@@ -131,7 +132,7 @@ export function findDissolves(tiny, cfg, L, blockers) {
 
 export const scdetDetector = {
   name: 'scdet',
-  version: 1,
+  version: 2,   // 2: refine pass (detect.refine) is on by default
   async detect({ path, source, ptsIndex }, cfg, { signal, onProgress, range } = {}) {
     const origin = source.start_time || 0;
     const endTime = source.end_time;
@@ -184,6 +185,14 @@ export const scdetDetector = {
           raw: { detector: 'scdet+lagdiff', peak: d.peak, path_ratio: d.ratio, baseline: d.baseline, span: d.span.map(round6), lag_frames: L } });
       }
     }
+    let refineStats = null;
+    if (cfg.refine?.enabled) {
+      const scan = await scanNormalised(path, { source, origin, scanFrom, scanTo, width: cfg.refine.width, signal });
+      const r = refineBoundaries(scan, hard, cfg.refine, { dt, inRange });
+      if (r.dropped.length) hard = hard.filter((h) => !r.dropped.includes(h));
+      hard.push(...r.added);
+      refineStats = r.stats;
+    }
     hard.sort((a, b) => a.time - b.time);
     // collapse boundaries closer than one frame pair (keep strongest)
     const out = [];
@@ -193,6 +202,6 @@ export const scdetDetector = {
     }
     for (const b of out) b.time = round6(b.time);
     if (tiny && Math.abs(tiny.pts.length - (lowerBound(ptsIndex, scanTo) - lowerBound(ptsIndex, scanFrom))) > 3 + 0.02 * tiny.pts.length) warnings.push('decoded frame count differs from packet count');
-    return { boundaries: out, meta: { scanned: [scanFrom, scanTo], frames_scanned: tiny?.pts.length ?? null, hard_candidates: scd.length, fades: fadeCount, dissolves: dissolveCount, lag_frames: L, warnings } };
+    return { boundaries: out, meta: { scanned: [scanFrom, scanTo], frames_scanned: tiny?.pts.length ?? null, hard_candidates: scd.length, fades: fadeCount, dissolves: dissolveCount, lag_frames: L, refine: refineStats, warnings } };
   },
 };

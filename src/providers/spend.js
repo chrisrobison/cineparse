@@ -63,6 +63,7 @@ export function spendSummary(project, now = new Date()) {
 /** Throws SpendCapError when the estimated call would break a cap (see header). Returns the summary used. */
 export function checkBudget(project, estimatedUsd, { stage = null, allowUnpriced = false } = {}) {
   const s = spendSummary(project);
+  if (estimatedUsd != null) checkWindow(project, stage, { calls: s.subscription.project.calls, tokens: s.subscription.project.tokens_in + s.subscription.project.tokens_out, usd: s.project.total_usd }, { usd: estimatedUsd });
   const checks = [
     ['project', 'total', s.limits.project.total_usd, s.project.total_usd],
     ['project', 'monthly', s.limits.project.monthly_usd, s.project.month_usd],
@@ -86,6 +87,7 @@ export function checkBudget(project, estimatedUsd, { stage = null, allowUnpriced
 export function checkUsageCaps(project, { calls = 1, tokens = 0 } = {}, { stage = null } = {}) {
   const s = spendSummary(project);
   const used = { project: { calls: s.subscription.project.calls, tokens: s.subscription.project.tokens_in + s.subscription.project.tokens_out }, global: s.subscription.global };
+  checkWindow(project, stage, { calls: used.project.calls, tokens: used.project.tokens, usd: s.project.total_usd }, { calls, tokens });
   for (const scope of ['project', 'global']) for (const metric of ['calls', 'tokens']) {
     const limit = s.limits[scope][`max_${metric}`];
     if (limit == null) continue;
@@ -96,4 +98,51 @@ export function checkUsageCaps(project, { calls = 1, tokens = 0 } = {}, { stage 
     }
   }
   return s;
+}
+
+// ---------- stage allocation of the caps (one `run --ai` with several AI stages)
+/**
+ * Remaining headroom of every cap that applies to this project: { calls, tokens, usd } (null = no such cap). Subscription calls/tokens and USD are
+ * separate budgets; the smallest of the project and global limits wins.
+ */
+export function remainingCaps(project, s = spendSummary(project)) {
+  const min = (xs) => { const v = xs.filter((x) => x != null); return v.length ? Math.max(0, Math.min(...v)) : null; };
+  const L = s.limits, su = s.subscription;
+  return {
+    calls: min([L.project.max_calls != null ? L.project.max_calls - su.project.calls : null, L.global.max_calls != null ? L.global.max_calls - su.global.calls : null]),
+    tokens: min([L.project.max_tokens != null ? L.project.max_tokens - (su.project.tokens_in + su.project.tokens_out) : null, L.global.max_tokens != null ? L.global.max_tokens - su.global.tokens : null]),
+    usd: min([L.project.total_usd != null ? L.project.total_usd - s.project.total_usd : null, L.project.monthly_usd != null ? L.project.monthly_usd - s.project.month_usd : null, L.global.total_usd != null ? L.global.total_usd - s.global.total_usd : null, L.global.monthly_usd != null ? L.global.monthly_usd - s.global.month_usd : null]),
+  };
+}
+/**
+ * Cumulative share windows: stage k may use up to windows[k] of the headroom that existed when the run started (so it may also use what earlier
+ * stages left over, but cannot starve the later ones). `stages` in run order; shares come from ai.reserve (missing = equal share of what is left).
+ */
+export function stageWindows(reserve = {}, stages = []) {
+  const shares = stages.map((s) => (reserve[s] > 0 ? reserve[s] : 0.1));   // a stage without a configured share gets a small default one
+  const sum = shares.reduce((a, b) => a + b, 0);
+  const out = {}; let acc = 0;
+  stages.forEach((s, i) => { acc += shares[i]; out[s] = Math.min(1, acc / sum); });
+  return out;
+}
+export function beginAllocation(project, stages) {
+  const caps = remainingCaps(project);
+  if (stages.length < 2 || (caps.calls == null && caps.tokens == null && caps.usd == null)) { project.stageAlloc = null; return null; }
+  const s = spendSummary(project);
+  project.stageAlloc = { windows: stageWindows(project.config('ai').reserve ?? {}, stages), caps, start: { calls: s.subscription.project.calls, tokens: s.subscription.project.tokens_in + s.subscription.project.tokens_out, usd: s.project.total_usd } };
+  return project.stageAlloc;
+}
+export function endAllocation(project) { project.stageAlloc = null; }
+function stageBudgetError(project, stage, metric, limit, used, need) {
+  const err = new SpendCapError(`stage "${stage}" used its share of the ${metric} cap (${Math.round(used)} of ${Math.round(limit)} allotted via ai.reserve); later stages keep theirs. Re-run the stage to continue (or raise the cap / change ai.reserve)`, { scope: 'project', period: 'total', metric: metric === 'usd' ? undefined : metric, limit, spent: used, estimated: need, reason: 'stage_budget', stage });
+  project.emit('spend.cap_hit', err.details); return err;
+}
+function checkWindow(project, stage, now, need) {
+  const al = project.stageAlloc;
+  if (!al || !stage || al.windows[stage] == null) return;
+  for (const metric of ['calls', 'tokens', 'usd']) {
+    if (al.caps[metric] == null) continue;
+    const allowed = al.windows[stage] * al.caps[metric], used = now[metric] - al.start[metric];
+    if (used + (need[metric] ?? 0) > allowed + 1e-9 && al.windows[stage] < 1) throw stageBudgetError(project, stage, metric, allowed, used, need[metric] ?? 0);
+  }
 }

@@ -13,11 +13,13 @@ export const ENUMS = {
   lighting_direction: ['front', 'back', 'side', 'top', 'bottom', 'ambient', 'mixed', 'unknown'],
   time_of_day: ['dawn', 'morning', 'day', 'afternoon', 'dusk', 'night', 'unknown'],
   interior_exterior: ['interior', 'exterior', 'mixed', 'unknown'],
+  entity_kind: ['named', 'recurring', 'extra', 'crowd'],
   relation: ['left_of', 'right_of', 'in_front_of', 'behind', 'next_to', 'opposite', 'above', 'below', 'inside'],
 };
 /** top-level fields the validator rejects a document without (single source of truth; the JSON schemas given to CLI providers derive from it) */
 export const REQUIRED_TOP = ['description', 'location', 'characters', 'camera', 'lighting', 'time_of_day'];
 const SYN = {
+  entity_kind: { main: 'named', main_character: 'named', protagonist: 'named', lead: 'named', character: 'recurring', supporting: 'recurring', background: 'extra', background_character: 'extra', bystander: 'extra', passerby: 'extra', group: 'crowd', crowd_group: 'crowd', audience: 'crowd', mob: 'crowd', background_crowd: 'crowd', unnamed_group: 'crowd' },
   framing: { wide_shot: 'wide', long_shot: 'wide', establishing: 'extreme_wide', establishing_shot: 'extreme_wide', extreme_long_shot: 'extreme_wide', full_shot: 'full', cowboy: 'medium_wide', cowboy_shot: 'medium_wide', medium_long: 'medium_wide', medium_shot: 'medium', mid: 'medium', mid_shot: 'medium', two_shot: 'medium', medium_close_up: 'medium_close', mcu: 'medium_close', closeup: 'close_up', close: 'close_up', close_up_shot: 'close_up', cu: 'close_up', extreme_close_up_shot: 'extreme_close_up', ecu: 'extreme_close_up', extreme_closeup: 'extreme_close_up', ots: 'over_the_shoulder', over_shoulder: 'over_the_shoulder', insert_shot: 'insert', cutaway: 'insert' },
   angle: { eye: 'eye_level', level: 'eye_level', neutral: 'eye_level', straight_on: 'eye_level', low_angle: 'low', high_angle: 'high', birds_eye: 'overhead', bird_s_eye: 'overhead', top_down: 'overhead', canted: 'dutch', tilted: 'dutch', dutch_angle: 'dutch' },
   movement: { still: 'static', locked: 'static', locked_off: 'static', fixed: 'static', panning: 'pan', tilting: 'tilt', zooming: 'zoom', zoom_in: 'zoom', zoom_out: 'zoom', push_in: 'dolly', pull_out: 'dolly', dolly_in: 'dolly', dolly_out: 'dolly', track: 'tracking', follow: 'tracking', hand_held: 'handheld', shaky: 'handheld', jib: 'crane' },
@@ -147,7 +149,13 @@ export function validateAnalysis(input, { shotId } = {}) {
     if (Array.isArray(ch.bbox) && ch.bbox.length === 4 && ch.bbox.every((n) => typeof n === 'number' && n >= 0 && n <= 1)) bbox = ch.bbox;
     else if (ch.bbox != null) c.warn(`${p}.bbox`, 'ignored (expected [x,y,w,h] fractions 0..1)');
     const cid = typeof ch.character_id === 'string' && ID_RE.test(ch.character_id) ? ch.character_id : null;
-    return { label: leaf(ch.label, 'text', `${p}.label`, c, { required: true }), position: leaf(ch.position, 'text', `${p}.position`, c), expression: leaf(ch.expression, 'text', `${p}.expression`, c),
+    let kind = null;
+    if (ch.entity_kind != null && ch.entity_kind !== '') {
+      const n = normEnum('entity_kind', isObj(ch.entity_kind) ? ch.entity_kind.value : ch.entity_kind);
+      if (n.value === 'unknown') c.warn(`${p}.entity_kind`, `value ${JSON.stringify(ch.entity_kind)} is not a valid entity_kind; ignored`);
+      else { kind = n.value; if (n.changed) c.warn(`${p}.entity_kind`, `normalised ${JSON.stringify(ch.entity_kind)} -> ${n.value}`); }
+    }
+    return { label: leaf(ch.label, 'text', `${p}.label`, c, { required: true }), entity_kind: kind, position: leaf(ch.position, 'text', `${p}.position`, c), expression: leaf(ch.expression, 'text', `${p}.expression`, c),
       action: leaf(ch.action, 'text', `${p}.action`, c), wardrobe: leaf(ch.wardrobe, 'text', `${p}.wardrobe`, c), character_id: cid, bbox };
   }).filter((ch) => ch.label.value !== 'unknown');
   let confidence = input.confidence ?? null;

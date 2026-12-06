@@ -6,7 +6,7 @@ import { pool } from '../util/proc.js';
 import { isAbort } from '../util/errors.js';
 import { configHash } from '../config.js';
 import { requireClient, modelIdFor, cacheExtFor } from '../providers/gateway.js';
-import { isCapError, isRateLimited, isAuthError } from '../providers/errors.js';
+import { isCapError, isRateLimited, isAuthError, stopKind } from '../providers/errors.js';
 import { registerPrompt } from '../prompts/index.js';
 import * as P from '../prompts/analyze_shot.js';
 import * as B from '../prompts/analyze_batch.js';
@@ -14,6 +14,7 @@ import * as R from '../prompts/repair_json.js';
 import { validateAnalysis, enforceTemporal } from '../semantic/analysis-schema.js';
 import { selectFrames, loadImage, analysisRow, saveMachineResult, analysisInputHash } from '../semantic/analysis.js';
 import { textTokens, imageTokens } from '../semantic/estimate-util.js';
+import { buildKnownEntities, loadRefs } from '../semantic/continuity.js';
 
 /** estimate-friendly description of one shot's request. `edge`: CLI providers downscale frames to this longest edge. */
 export function requestSize(config, sel, { edge = null } = {}) {
@@ -44,11 +45,23 @@ function commitShot(project, client, shot, sel, config, { hash, cfgHash, raw, v,
 }
 
 /** one shot: call, validate, repair once, persist. Returns 'ok' | 'error' | 'discarded'. Throws SpendCapError / abort. */
-export async function analyzeShot(project, client, shot, sel, config, { hash, cfgHash, signal, extraEvidence }) {
+/** continuity prepared for one call: { text, refs:[{label}], images:[...], counts } or null */
+export function prepareContinuity(project, config, before) {
+  if (!config.continuity) return null;
+  const ctx = buildKnownEntities(project, config, { before });
+  if (!ctx.text) return null;
+  const { refs, images } = loadRefs(project, ctx, config.image);
+  return { text: ctx.text, refs, images: images.map((im) => ({ ...im, detail: config.detail })), counts: ctx.counts, hash: ctx.hash };
+}
+const contEvidence = (c) => (c ? { continuity: { ...c.counts, hash: c.hash } } : {});
+
+export async function analyzeShot(project, client, shot, sel, config, { hash, cfgHash, signal, extraEvidence, continuity = null }) {
   const promptId = registerPrompt(project, P);
-  const images = sel.frames.map((f) => loadImage(project, f, config.image)).map((im) => ({ ...im, detail: config.detail }));
-  const prompt = P.buildPrompt({ shotId: shot.id, frames: sel.frames, durationSec: shot.duration, temporal: sel.temporal });
+  const images = [...sel.frames.map((f) => loadImage(project, f, config.image)).map((im) => ({ ...im, detail: config.detail })), ...(continuity?.images ?? [])];
+  const prompt = P.buildPrompt({ shotId: shot.id, frames: sel.frames, durationSec: shot.duration, temporal: sel.temporal, continuity });
   const size = requestSize(config, sel, { edge: client.subscription ? client.record.max_image_edge : null });
+  if (continuity) { size.inputTokens += textTokens(continuity.text) + continuity.images.length * 400; size.images += continuity.images.length; }
+  extraEvidence = { ...(extraEvidence ?? {}), ...contEvidence(continuity) };
   const schema = shotSchemaFor(client);
   const res = await client.call('analyzeImages', { system: P.system, prompt, images, jsonSchema: schema, temperature: config.temperature, maxTokens: config.max_output_tokens },
     { promptVersion: promptId, unit: shot.id, images: images.length, estimate: size });
@@ -69,7 +82,7 @@ export async function analyzeShot(project, client, shot, sel, config, { hash, cf
  * Several shots in one call. Returns { outcome: Map(shotId -> 'ok'|'error'|'discarded'), retry: [items the answer did not deliver validly] }.
  * Throws what client.call throws (cap, rate limit, auth, abort, transport errors); the caller decides what to do with it.
  */
-export async function analyzeBatch(project, client, items, config, { cfgHash, hashOf, signal }) {
+export async function analyzeBatch(project, client, items, config, { cfgHash, hashOf, signal, continuity = null }) {
   const promptId = registerPrompt(project, B);
   const images = [], shots = [], sizes = [];
   const edge = client.subscription ? client.record.max_image_edge : null;
@@ -78,8 +91,9 @@ export async function analyzeBatch(project, client, items, config, { cfgHash, ha
     shots.push({ shotId: shot.id, frames: sel.frames, durationSec: shot.duration, temporal: sel.temporal });
     sizes.push(requestSize(config, sel, { edge }));
   }
-  const prompt = B.buildPrompt({ shots });
-  const estimate = { images: images.length, inputTokens: textTokens(B.system) + sizes.reduce((a, s) => a + s.inputTokens - textTokens(P.system), 0), outputTokens: items.length * config.expected_output_tokens };
+  const prompt = B.buildPrompt({ shots, continuity });
+  if (continuity) images.push(...continuity.images);   // reference frames go AFTER the shot frames (global numbering of the shots is unaffected)
+  const estimate = { images: images.length, inputTokens: textTokens(B.system) + (continuity ? textTokens(continuity.text) + continuity.images.length * 400 : 0) + sizes.reduce((a, s) => a + s.inputTokens - textTokens(P.system), 0), outputTokens: items.length * config.expected_output_tokens };
   const ids = items.map((i) => i.shot.id);
   const res = await client.call('analyzeImages', { system: B.system, prompt, images, jsonSchema: client.adapter.schemas?.shot_analysis_batch ?? null, temperature: config.temperature, maxTokens: config.max_output_tokens * items.length },
     { promptVersion: promptId, unit: ids.join('+').slice(0, 200), images: images.length, estimate });
@@ -89,7 +103,7 @@ export async function analyzeBatch(project, client, items, config, { cfgHash, ha
     const r = arr?.find((x) => x && typeof x === 'object' && x.shot_id === item.shot.id);
     const v = r ? validateAnalysis(r, { shotId: item.shot.id }) : null;
     if (!v?.ok) { retry.push(item); continue; }
-    outcome.set(item.shot.id, commitShot(project, client, item.shot, item.sel, config, { hash: hashOf(item), cfgHash, raw: JSON.stringify(r), v, problems: [], repaired: false, extraEvidence: { batch: { size: items.length, call_id: res.call_id, shots: ids } } }));
+    outcome.set(item.shot.id, commitShot(project, client, item.shot, item.sel, config, { hash: hashOf(item), cfgHash, raw: JSON.stringify(r), v, problems: [], repaired: false, extraEvidence: { batch: { size: items.length, call_id: res.call_id, shots: ids }, ...contEvidence(continuity) } }));
   }
   return { outcome, retry };
 }
@@ -123,7 +137,7 @@ export const analyzeStage = {
     /** classify one failure for `items`; resumable stops are remembered (nothing is saved for unfinished shots), real errors are recorded per shot */
     const onError = (e, items) => {
       if (isAbort(e)) throw e;
-      if (isCapError(e)) { stopped = e; stoppedKind = e.details?.metric ? 'usage_cap' : 'spend_cap'; out.calls_skipped_cap += items.length; return; }
+      if (isCapError(e)) { stopped = e; stoppedKind = stopKind(e); out.calls_skipped_cap += items.length; return; }
       if (isRateLimited(e)) { stopped = e; stoppedKind = 'rate_limited'; out.calls_skipped_cap += items.length; return; }
       if (client.subscription && isAuthError(e)) { fatal ??= e; return; }   // do not hammer a CLI whose login is broken
       for (const { shot, sel } of items) {
@@ -131,21 +145,26 @@ export const analyzeStage = {
         saveMachineResult(project, shot, { ok: false, error: e.message, raw: null, hash: null, framesHash: sel.hash, modelId: `${client.record.id}:${client.model}`, providerId: client.record.id, evidence: { temporal: sel.temporal, frames_sent: sel.frames.length }, configHash: cfgHash });
       }
     };
-    const single = async (item, extraEvidence) => {
-      try { tally(await analyzeShot(project, client, item.shot, item.sel, config, { hash: hashFor(item), cfgHash, signal, extraEvidence })); } catch (e) { onError(e, [item]); }
+    const single = async (item, extraEvidence, continuity) => {
+      try { tally(await analyzeShot(project, client, item.shot, item.sel, config, { hash: hashFor(item), cfgHash, signal, extraEvidence, continuity })); } catch (e) { onError(e, [item]); }
     };
-    const { errors } = await pool(chunks, config.concurrency, async (chunk) => {
+    // continuity needs the earlier batches' labels: batches then run one after another in time order (unless continuity_sequential is false)
+    const sequential = config.continuity && config.continuity_sequential;
+    out.continuity = { enabled: !!config.continuity, sequential: !!sequential, ref_images_sent: 0, known_characters_last: 0 };
+    const { errors } = await pool(chunks, sequential ? 1 : config.concurrency, async (chunk) => {
       if (stopped || fatal) { if (stopped) out.calls_skipped_cap += chunk.length; return; }
       try {
-        if (chunk.length === 1) await single(chunk[0]);
+        const continuity = prepareContinuity(project, config, { source_id: chunk[0].shot.source_id, start: chunk[0].shot.start });
+        if (continuity) { out.continuity.ref_images_sent += continuity.images.length; out.continuity.known_characters_last = continuity.counts.characters; }
+        if (chunk.length === 1) await single(chunk[0], undefined, continuity);
         else {
           let res = null;
-          try { res = await analyzeBatch(project, client, chunk, config, { cfgHash, hashOf: hashFor, signal }); } catch (e) {
+          try { res = await analyzeBatch(project, client, chunk, config, { cfgHash, hashOf: hashFor, signal, continuity }); } catch (e) {
             if (isAbort(e) || isCapError(e) || isRateLimited(e) || isAuthError(e)) { onError(e, chunk); return; }
             log(`batch of ${chunk.length} shots failed (${e.message}); retrying the shots one by one`);
           }
           for (const r of res?.outcome.values() ?? []) tally(r);
-          for (const item of res ? res.retry : chunk) { if (stopped || fatal) { if (stopped) out.calls_skipped_cap++; continue; } await single(item, { batch_fallback: true }); }
+          for (const item of res ? res.retry : chunk) { if (stopped || fatal) { if (stopped) out.calls_skipped_cap++; continue; } await single(item, { batch_fallback: true }, continuity); }
         }
       } finally { done += chunk.length; progress(done / todo.length, chunk[0].shot.id); }
     }, { signal });

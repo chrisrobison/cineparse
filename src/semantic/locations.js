@@ -2,10 +2,11 @@
 import { j, unj } from '../db/db.js';
 import { hashObject } from '../util/stable.js';
 import { isAbort } from '../util/errors.js';
-import { isCapError } from '../providers/errors.js';
+import { isCapError, stopKind } from '../providers/errors.js';
 import { optionalClient } from '../providers/gateway.js';
 import { registerPrompt } from '../prompts/index.js';
-import * as LOC from '../prompts/location_description.js';
+import * as LOCB from '../prompts/location_batch.js';
+import { resolveProposals, isLocationType } from './clustering.js';
 import { effectiveData } from './analysis.js';
 import { linkedShots, assetRow, normLabel, LOCATION_TYPES } from './catalog.js';
 import { textTokens } from './estimate-util.js';
@@ -122,35 +123,59 @@ export function getLocationProfile(project, id, cfg = project.config('locations'
   return { ...live, stale: !!st, updated_at: st?.updated_at ?? null };
 }
 
-/** the `locations_consolidate` stage body */
+/**
+ * the `locations_consolidate` stage body. Runs AFTER asset discovery and BEFORE scene identification:
+ *  1. location merge proposals are reviewed with the image-aware verification (batched) and guarded auto-merge (see clustering.js),
+ *  2. every surviving location gets a deterministic profile; text descriptions are written several locations per call.
+ */
 export async function consolidateLocations(project, { config, signal, progress = () => {}, runId = null, allowUnpriced = false }) {
-  const out = { locations: 0, updated: 0, unchanged: 0, llm_calls: 0, layouts: 0, layouts_null: 0, partial: false };
+  const out = { locations: 0, updated: 0, unchanged: 0, llm_calls: 0, layouts: 0, layouts_null: 0, partial: false, auto_merged: 0 };
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation', { stage: 'locations_consolidate', signal, runId, allowUnpriced });
+  // 1. merge views of the same place (proposals made by discovery)
+  const acfg = project.config('assets');
+  const imgVerify = acfg.image_verify === 'off' || !llm ? null : optionalClient(project, 'image_analysis', { stage: 'locations_consolidate', signal, runId, allowUnpriced });
+  progress(0.02, 'merging views of the same location');
+  await resolveProposals(project, { typeFilter: isLocationType, config: acfg, textClient: llm, imageClient: imgVerify, signal, progress: (f, m) => progress(0.02 + f * 0.4, m), out });
   const list = locationAssets(project);
+  // 2. profiles, then batched descriptions
+  const pending = [];
   let i = 0;
   for (const a of list) {
-    progress(i++ / Math.max(1, list.length), a.name);
+    progress(0.45 + 0.2 * (i++ / Math.max(1, list.length)), a.name);
     signal?.throwIfAborted?.();
     out.locations++;
     const prof = buildLocationProfile(project, a.id, { minRelations: config.min_relations, minElements: config.min_elements });
     prof.layout ? out.layouts++ : out.layouts_null++;
     const st = storedProfile(project, a.id);
     if (st && st.stored_hash === prof.input_hash && (!llm || st.description_by !== 'deterministic' || llm.failedBefore)) { out.unchanged++; continue; }
-    let by = 'deterministic';
-    if (llm && !out.stopped && prof.shots) {
-      const pid = registerPrompt(project, LOC);
-      const payload = { views: prof.views.length, appearances: prof.appearances, organized: prof.organized, elements: prof.elements, layout_available: !!prof.layout, time_of_day: Object.keys(prof.organized.by_time_of_day) };
-      const prompt = LOC.buildPrompt({ name: a.name, profile: payload });
+    pending.push({ a, prof });
+  }
+  const texts = new Map();
+  if (llm && !out.stopped) {
+    const pid = registerPrompt(project, LOCB);
+    const batches = [];
+    const withShots = pending.filter((x) => x.prof.shots);
+    for (let k = 0; k < withShots.length; k += config.llm_batch_size) batches.push(withShots.slice(k, k + config.llm_batch_size));
+    let bi = 0;
+    for (const batch of batches) {
+      progress(0.65 + 0.3 * (bi++ / Math.max(1, batches.length)), `describing ${batch.length} location(s)`);
+      const items = batch.map(({ a, prof }) => ({ id: a.id, name: a.name, profile: { views: prof.views.length, appearances: prof.appearances, organized: prof.organized, elements: prof.elements, layout_available: !!prof.layout, time_of_day: Object.keys(prof.organized.by_time_of_day) } }));
+      const prompt = LOCB.buildPrompt({ items });
       try {
-        const r = await llm.call('generateText', { system: LOC.system, prompt, jsonSchema: LOC.jsonSchema, temperature: 0.2, maxTokens: 500 }, { promptVersion: pid, unit: a.id, estimate: { inputTokens: textTokens(LOC.system) + textTokens(prompt), outputTokens: 200 } });
+        const r = await llm.call('generateText', { system: LOCB.system, prompt, jsonSchema: LOCB.jsonSchema, temperature: 0.2, maxTokens: 400 * batch.length + 100 }, { promptVersion: pid, unit: batch.map((b) => b.a.id).join('+').slice(0, 200), estimate: { inputTokens: textTokens(LOCB.system) + textTokens(prompt), outputTokens: 180 * batch.length } });
         out.llm_calls++;
-        const text = typeof r.json?.description === 'string' ? r.json.description.trim().slice(0, 2000) : '';
-        if (text) { prof.description = text; by = `${llm.record.id}:${llm.model}`; }
+        const arr = Array.isArray(r.json?.results) ? r.json.results : [];
+        for (const x of arr) if (x && typeof x.id === 'string' && typeof x.description === 'string' && x.description.trim()) texts.set(x.id, x.description.trim().slice(0, 2000));
       } catch (e) {
         if (isAbort(e)) throw e;
-        if (isCapError(e)) { out.partial = true; out.stopped = 'spend_cap'; out.message = `stopped: ${e.message}; deterministic descriptions kept`; } else out.llm_errors = (out.llm_errors ?? 0) + 1;
+        if (isCapError(e)) { out.partial = true; out.stopped = stopKind(e); out.message = `stopped: ${e.message}; deterministic descriptions kept`; break; }
+        out.llm_errors = (out.llm_errors ?? 0) + 1;
       }
     }
+  }
+  for (const { a, prof } of pending) {
+    let by = 'deterministic';
+    if (texts.has(a.id)) { prof.description = texts.get(a.id); by = `${llm.record.id}:${llm.model}`; }
     prof.description_by = by;
     const { input_hash, ...data } = prof;
     project.db.tx(() => {

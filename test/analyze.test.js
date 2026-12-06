@@ -158,6 +158,7 @@ test('spend cap stops mid-job (partial, resumable); unpriced + cap refuses; resu
   await (await import('../src/sources.js')).importSource(p2, join(dir, 'c.mp4'));
   await runStages(p2, ['probe', 'detect', 'frames']);
   p2.setSelection({ image_analysis: { provider: 'mock', model: 'mock-vision' } });
+  p2.setConfig({ analyze: { continuity: false } });   // the estimate includes continuity context; this test is about the cap itself
   const one = estimateAnalyze(p2).cost_usd / 4;
   p2.setConfig({ ai: { limits: { total_usd: one * 2.5 } } });
   const events = []; p2.bus.on('event', (e) => { if (e.project === p2.slug && ['spend.cap_hit', 'cost.updated'].includes(e.type)) events.push(e.type); });

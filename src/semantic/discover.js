@@ -5,12 +5,12 @@ import { hashObject } from '../util/stable.js';
 import { isAbort } from '../util/errors.js';
 import { isCapError } from '../providers/errors.js';
 import { optionalClient } from '../providers/gateway.js';
-import { registerPrompt } from '../prompts/index.js';
-import * as CMP from '../prompts/compare_assets.js';
+import { textVerdicts, resolveProposals, pairKey, NON_LOCATION, comparisonPayload, parseVerdict } from './clustering.js';
 import { effectiveData } from './analysis.js';
 import { normLabel, defaultRole, newAssetId, linkedShots, resolveId, assetRow, LOCATION_TYPES } from './catalog.js';
 import { ensureLocalFeatures, ensureProviderEmbeddings, getEmbedding, LOCAL_KIND, meanVector, similarityOf, cosine } from './features.js';
 import { audit } from './audit.js';
+import { kindOf } from './entity-kind.js';
 import { textTokens } from './estimate-util.js';
 
 const now = () => new Date().toISOString();
@@ -57,9 +57,15 @@ export function scorePair(type, a, b, { visualKind = LOCAL_KIND, textSim = null 
 }
 
 // ---------- mentions
-export function extractMentions(project, minConfidence = 0) {
-  const rows = project.db.all(`SELECT a.shot_id, a.machine_data, a.user_data FROM shot_analysis a JOIN shots s ON s.id=a.shot_id ORDER BY s.source_id, s.start`);
+/**
+ * opts: { crowd: 'single'|'skip', extraPolicy: 'keep'|'skip_single'|'skip', shotIds?: Set } (defaults = the assets.* config defaults).
+ * Characters with entity_kind 'crowd' never become characters (one shared 'Crowd' background_element, or nothing); 'extra' ones follow extraPolicy.
+ */
+export function extractMentions(project, minConfidence = 0, { crowd = 'single', extraPolicy = 'skip_single', shotIds = null } = {}) {
+  let rows = project.db.all(`SELECT a.shot_id, a.machine_data, a.user_data FROM shot_analysis a JOIN shots s ON s.id=a.shot_id ORDER BY s.source_id, s.start`);
+  if (shotIds) { const set = shotIds instanceof Set ? shotIds : new Set(shotIds); rows = rows.filter((r) => set.has(r.shot_id)); }
   const out = [];
+  const extraShots = new Map();
   for (const r of rows) {
     const d = unj(r.user_data) ?? unj(r.machine_data);
     if (!d) continue;
@@ -72,11 +78,20 @@ export function extractMentions(project, minConfidence = 0) {
       if (c < minConfidence) return;
       out.push({ shot_id: r.shot_id, type, role, label: tagged.value, key, basis: tagged.basis === 'observed' ? 'observed' : 'inferred', confidence: c, ...extra });
     };
-    for (const ch of d.characters ?? []) push('character', 'appears', ch.label, { bbox: ch.bbox ?? null, wardrobe: ch.wardrobe?.value !== 'unknown' ? ch.wardrobe.value : null });
+    for (const ch of d.characters ?? []) {
+      const kind = kindOf(ch);
+      if (kind === 'crowd') { if (crowd === 'single') push('background_element', 'present', { value: 'Crowd', basis: ch.label.basis }); continue; }
+      if (kind === 'extra') {
+        if (extraPolicy === 'skip') continue;
+        if (extraPolicy === 'skip_single') { const k = normLabel(ch.label.value); const set = extraShots.get(k) ?? extraShots.set(k, new Set()).get(k); set.add(r.shot_id); }
+      }
+      push('character', 'appears', ch.label, { bbox: ch.bbox ?? null, wardrobe: ch.wardrobe?.value !== 'unknown' ? ch.wardrobe.value : null, kind });
+    }
     push('location', 'setting', d.location?.label, { ie: d.location?.interior_exterior?.value, tod: d.time_of_day?.value });
     for (const p of d.props ?? []) push('prop', 'present', p);
     for (const v of d.vehicles ?? []) push('vehicle', 'present', v);
   }
+  if (extraPolicy === 'skip_single') return out.filter((m) => !(m.type === 'character' && m.kind === 'extra' && (extraShots.get(m.key)?.size ?? 0) < 2));
   return out;
 }
 
@@ -173,22 +188,6 @@ export function candidatePairs(project, { vectorsByShot, visualKind, textVectors
   return out.sort((x, y) => y.score - x.score);
 }
 
-function sampleDescriptions(project, assetId, n = 3) {
-  const rows = linkedShots(project, assetId).slice(0, n);
-  return rows.map((s) => { const d = effectiveData(project.db.get('SELECT * FROM shot_analysis WHERE shot_id=?', s.id)); return d?.description?.value ?? ''; }).filter(Boolean);
-}
-export function comparisonPayload(project, id) {
-  const a = assetRow(project, id);
-  return { id: a.id, name: a.name, description: a.description, shots: linkedShots(project, id).length, samples: sampleDescriptions(project, id) };
-}
-export function parseVerdict(json) {
-  if (!json || typeof json !== 'object') return null;
-  const v = String(json.verdict ?? '').toLowerCase();
-  if (!['same', 'different', 'uncertain'].includes(v)) return null;
-  const c = typeof json.confidence === 'number' && json.confidence >= 0 && json.confidence <= 1 ? json.confidence : null;
-  return { verdict: v, confidence: c ?? 0.5, reason: typeof json.reason === 'string' ? json.reason.slice(0, 400) : '' };
-}
-
 /**
  * Full discovery run (the `assets_discover` stage body).
  * Phase A applies assets/links; Phase B scores pairs; Phase C (optional) asks text_generation to compare pairs in the uncertainty band;
@@ -197,7 +196,7 @@ export function parseVerdict(json) {
 export async function discoverAssets(project, { config, signal, progress = () => {}, runId = null, allowUnpriced = false }) {
   const out = { llm_calls: 0, llm_cached: 0, partial: false };
   progress(0.05, 'extracting mentions');
-  const mentions = extractMentions(project, config.min_confidence);
+  const mentions = extractMentions(project, config.min_confidence, { crowd: config.crowd, extraPolicy: config.extra_policy });
   Object.assign(out, { mentions: mentions.length }, applyMentions(project, mentions));
   signal?.throwIfAborted?.();
 
@@ -224,31 +223,12 @@ export async function discoverAssets(project, { config, signal, progress = () =>
   }
   const pairs = candidatePairs(project, { vectorsByShot: vectors, visualKind, textVectors, threshold: Math.min(config.llm_band, config.propose_threshold) });
 
-  // Phase C: LLM adjudication of pairs in the band (cached per pair/content/model)
+  // Phase C: batched LLM adjudication of pairs in the band (cached per pair/content/model; many pairs per call)
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation', { stage: 'assets_discover', signal, runId, allowUnpriced });
-  const verdicts = new Map();
+  let verdicts = new Map();
   if (llm) {
-    const pid = registerPrompt(project, CMP);
     const band = pairs.filter((p) => p.score >= config.llm_band && project.db.get('SELECT status FROM catalog_merge_proposals WHERE a_id=? AND b_id=?', p.a, p.b)?.status !== 'dismissed').slice(0, config.llm_max_pairs);
-    let i = 0;
-    for (const p of band) {
-      progress(0.55 + 0.4 * (i++ / Math.max(1, band.length)), `comparing ${p.a} / ${p.b}`);
-      const A = comparisonPayload(project, p.a), B = comparisonPayload(project, p.b);
-      const key = `${p.a}|${p.b}`, hash = hashObject({ A, B, model: llm.id, v: CMP.PROMPT_VERSION });
-      const hit = project.unit('assets_compare', key);
-      if (hit && hit.input_hash === hash) { verdicts.set(key, unj(hit.output)); out.llm_cached++; continue; }
-      const prompt = CMP.buildPrompt({ type: p.type, a: A, b: B });
-      try {
-        const r = await llm.call('generateText', { system: CMP.system, prompt, jsonSchema: CMP.jsonSchema, temperature: 0, maxTokens: 300 }, { promptVersion: pid, unit: key, estimate: { inputTokens: textTokens(CMP.system) + textTokens(prompt), outputTokens: 80 } });
-        out.llm_calls++;
-        const v = parseVerdict(r.json) ?? { verdict: 'uncertain', confidence: 0, reason: 'unparseable model answer' };
-        verdicts.set(key, v); project.setUnit('assets_compare', key, hash, v);
-      } catch (e) {
-        if (isAbort(e)) throw e;
-        if (isCapError(e)) { out.partial = true; out.stopped = 'spend_cap'; out.message = `stopped: ${e.message}; deterministic results kept, re-run to continue LLM comparisons`; break; }
-        out.llm_errors = (out.llm_errors ?? 0) + 1;
-      }
-    }
+    verdicts = await textVerdicts(project, band.map((p) => ({ type: p.type, a: p.a, b: p.b })), { llm, batchSize: config.llm_batch_size, signal, progress, out });
   }
 
   // Phase D: store proposals (synchronous)
@@ -259,7 +239,7 @@ export async function discoverAssets(project, { config, signal, progress = () =>
     for (const p of pairs) {
       const a = assetRow(project, p.a), b = assetRow(project, p.b);
       if (!a || !b || a.merged_into || b.merged_into || a.status === 'rejected' || b.status === 'rejected') continue;
-      const v = verdicts.get(`${p.a}|${p.b}`) ?? null;
+      const v = verdicts.get(pairKey(p.a, p.b)) ?? null;
       let score = p.score, status = 'open', dismissedBy = null;
       if (v?.verdict === 'same' && v.confidence >= 0.5) score = Math.max(score, 0.7 + 0.3 * v.confidence);
       if (v?.verdict === 'different' && v.confidence >= 0.6) { status = 'dismissed'; dismissedBy = 'llm'; }
@@ -277,6 +257,12 @@ export async function discoverAssets(project, { config, signal, progress = () =>
     }
     for (const ex of project.db.all(`SELECT id,a_id,b_id FROM catalog_merge_proposals WHERE status='open'`)) if (!keep.has(`${ex.a_id}|${ex.b_id}`)) project.db.run('DELETE FROM catalog_merge_proposals WHERE id=?', ex.id);
   });
+  // Phase E: image-aware verification of ambiguous pairs + guarded auto-merge (locations are handled by `locations_consolidate`, after discovery)
+  if (!out.partial) {
+    const imgVerify = config.image_verify === 'off' || !llm ? null : optionalClient(project, 'image_analysis', { stage: 'assets_discover', signal, runId, allowUnpriced });
+    await resolveProposals(project, { typeFilter: NON_LOCATION, config, textClient: llm, imageClient: imgVerify, signal, progress, out });
+    open = project.db.get(`SELECT COUNT(*) n FROM catalog_merge_proposals WHERE status='open'`).n;
+  }
   out.proposals_open = open; out.proposals_dismissed_by_llm = llmDismissed;
   out.assets_total = project.db.get('SELECT COUNT(*) n FROM catalog_assets WHERE merged_into IS NULL').n;
   project.emit('assets.changed', { op: 'discover', ids: [], summary: out });
@@ -294,3 +280,5 @@ export function catalogDigest(project) {
 export function analysisDigest(project) {
   return hashObject(project.db.all('SELECT shot_id,input_hash,user_edited_at,analyzed_at,status FROM shot_analysis ORDER BY shot_id'));
 }
+
+export { comparisonPayload, parseVerdict };

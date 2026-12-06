@@ -25,7 +25,7 @@ export function shotAnalysisSchema() {
         },
         required: ['label'],
       },
-      characters: { type: 'array', items: { type: 'object', properties: { label: leaf(null), position: leaf(null), expression: leaf(null), action: leaf(null), wardrobe: leaf(null) }, required: ['label'] } },
+      characters: { type: 'array', items: { type: 'object', properties: { label: leaf(null), entity_kind: { type: 'string', enum: [...ENUMS.entity_kind] }, position: leaf(null), expression: leaf(null), action: leaf(null), wardrobe: leaf(null) }, required: ['label'] } },
       camera: { type: 'object', properties: { framing: leaf('framing'), angle: leaf('angle'), movement: leaf('movement'), lens_category: leaf('lens_category') }, required: ['framing', 'angle', 'movement'] },
       lighting: { type: 'object', properties: { type: leaf('lighting_type'), quality: leaf('lighting_quality'), direction: leaf('lighting_direction') }, required: ['type'] },
       time_of_day: leaf('time_of_day'),

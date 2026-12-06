@@ -229,3 +229,18 @@ test('CLI: providers/cost/analyze/assets/scenes/dialogue commands; Phase 3+ comm
     r = await cli('help'); assert.match(r.out, /run --ai/);
   } finally { console.log = ol; console.error = oe; }
 });
+
+test('estimate endpoint respects shots / range; auto-merge review endpoints exist (empty list, undo of an unknown id is a 404)', async () => {
+  const all = (await api('POST', `${P()}/ai/estimate`, { stages: ['analyze'], force: true })).json;
+  const some = (await api('POST', `${P()}/ai/estimate`, { stages: ['analyze'], range: '0-1.5', force: true })).json;
+  assert.equal(all.selection.filtered, false);
+  assert.equal(some.selection.filtered, true); assert.equal(some.selection.shots, 2);
+  assert.ok(some.stages[0].units.to_analyze < all.stages[0].units.to_analyze);
+  assert.ok('cap_plan' in some);
+  const bad = await api('POST', `${P()}/ai/estimate`, { stages: ['analyze'], shots: ['shot_9999'] });
+  assert.equal(bad.status, 404);
+  const list = await api('GET', `${P()}/catalog/auto-merges`);
+  assert.equal(list.status, 200); assert.deepEqual(list.json.merges, []);
+  assert.equal((await api('POST', `${P()}/catalog/auto-merges/999/undo`, {})).status, 404);
+  assert.equal((await api('POST', `${P()}/catalog/auto-merges/999/keep`, {})).status, 404);
+});

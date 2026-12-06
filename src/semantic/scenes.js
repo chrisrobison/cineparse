@@ -6,14 +6,17 @@ import { j, unj } from '../db/db.js';
 import { hashObject } from '../util/stable.js';
 import { badRequest, notFound } from '../util/errors.js';
 import { isAbort } from '../util/errors.js';
-import { isCapError } from '../providers/errors.js';
+import { isCapError, stopKind } from '../providers/errors.js';
 import { optionalClient } from '../providers/gateway.js';
 import { registerPrompt } from '../prompts/index.js';
-import * as SC from '../prompts/scene_refine.js';
+import * as SB from '../prompts/scene_batch.js';
 import { effectiveData } from './analysis.js';
-import { normLabel, resolveId } from './catalog.js';
-import { ensureLocalFeatures, localSimilarity, dhashSimilarity } from './features.js';
-import { segmentShots } from './scene-scoring.js';
+import { normLabel, resolveId, linkedShots } from './catalog.js';
+import { kindOf } from './entity-kind.js';
+import { selectShots } from '../util/selection.js';
+import { labelSimilarity } from './discover.js';
+import { ensureLocalFeatures, localSimilarity, dhashSimilarity, meanVector } from './features.js';
+import { segmentShots, mergeSmallSegments } from './scene-scoring.js';
 import { audit } from './audit.js';
 import { textTokens } from './estimate-util.js';
 import { renderSheet } from '../stages/sheets.js';
@@ -79,8 +82,9 @@ export function syncBoundaries(project, sourceId) {
 }
 
 // ---------- identification
-async function loadInputs(project, source, cfg, { signal }) {
-  const shots = project.db.all('SELECT * FROM shots WHERE source_id=? ORDER BY start', source.id);
+/** features of `shots` (one source, time order; an explicit subset is allowed) plus the scoring context */
+async function loadInputs(project, source, cfg, { signal, shots: only = null }) {
+  const shots = only ?? project.db.all('SELECT * FROM shots WHERE source_id=? ORDER BY start', source.id);
   const ids = shots.map((s) => s.id);
   const ph = ids.map(() => '?').join(',');
   const links = ids.length ? project.db.all(`SELECT l.shot_id, l.asset_id, l.role, a.type FROM catalog_asset_links l JOIN catalog_assets a ON a.id=l.asset_id WHERE l.state='active' AND a.status<>'rejected' AND l.shot_id IN (${ph})`, ...ids) : [];
@@ -91,7 +95,7 @@ async function loadInputs(project, source, cfg, { signal }) {
     const locLink = mine.find((l) => l.role === 'setting');
     const lab = known(d?.location?.label);
     const characters = new Set(mine.filter((l) => l.type === 'character').map((l) => l.asset_id));
-    if (!characters.size) for (const c of d?.characters ?? []) { const k = normLabel(c.label.value); if (k) characters.add(`label:${k}`); }
+    if (!characters.size) for (const c of d?.characters ?? []) { if (kindOf(c) === 'crowd') continue; const k = normLabel(c.label.value); if (k) characters.add(`label:${k}`); }
     return { id: s.id, idx: i, start: s.start, end: s.end, duration: s.duration, transition_in: s.transition_in, transition_out: s.transition_out,
       location: locLink ? `asset:${locLink.asset_id}` : (lab ? `label:${normLabel(lab)}` : null), characters, tod: known(d?.time_of_day), framing: known(d?.camera?.framing),
       description: known(d?.description), analyzed: !!d, vec: vecs.get(s.id) ?? null };
@@ -100,7 +104,24 @@ async function loadInputs(project, source, cfg, { signal }) {
   const silences = source.has_audio && audioRun ? project.db.all(`SELECT start,end FROM audio_events WHERE source_id=? AND kind='silence' ORDER BY start`, source.id) : null;
   const dlg = project.db.all(`SELECT start,end FROM dialogue WHERE source_id=? AND kind='speech' ORDER BY start`, source.id);
   const similarity = (a, b) => (features[a].vec && features[b].vec ? localSimilarity(features[a].vec, features[b].vec) : (features[a].vec || features[b].vec ? null : dhashSimilarity(project, features[a].id, features[b].id)));
-  return { shots, features, ctx: { silences, dialogue: dlg.length ? dlg : null, similarity } };
+  // consolidated location identity: label similarity of the asset names and visual similarity of their mean shot features
+  const locVec = new Map();
+  const vectorOf = (assetId) => {
+    if (locVec.has(assetId)) return locVec.get(assetId);
+    const vs = linkedShots(project, assetId).map((sh) => vecs.get(sh.id)).filter(Boolean);
+    const v = vs.length ? meanVector(vs) : null; locVec.set(assetId, v); return v;
+  };
+  const nameOf = (key) => (key.startsWith('asset:') ? project.db.get('SELECT name FROM catalog_assets WHERE id=?', key.slice(6))?.name : key.replace(/^label:/, '')) ?? '';
+  const locationSimilarity = (ka, kb) => {
+    const lab = labelSimilarity(normLabel(nameOf(ka)), normLabel(nameOf(kb)));
+    const va = ka.startsWith('asset:') ? vectorOf(ka.slice(6)) : null, vb = kb.startsWith('asset:') ? vectorOf(kb.slice(6)) : null;
+    const vis = va && vb ? localSimilarity(va, vb) : null;
+    return vis == null ? lab : Math.max(lab, Math.max(0, vis - 0.2) * 1.25);
+  };
+  const withLoc = features.filter((f) => f.location);
+  const unique = new Set(withLoc.map((f) => f.location)).size;
+  const locationUnreliable = withLoc.length >= 8 && unique / withLoc.length > cfg.location_max_unique_ratio;
+  return { shots, features, ctx: { silences, dialogue: dlg.length ? dlg : null, similarity, locationSimilarity, locationUnreliable }, location_stats: { shots_with_location: withLoc.length, unique_locations: unique, unreliable: locationUnreliable } };
 }
 
 function shotBrief(project, f, dialogueText) {
@@ -112,7 +133,7 @@ function dialogueIn(project, sourceId, a, b, max = 160) {
 }
 
 /** apply an automatic segmentation to the DB, reusing scene ids and honouring manual pins. Synchronous; one transaction. */
-export function applySegmentation(project, sourceId, shotIds, cuts) {
+export function applySegmentation(project, sourceId, shotIds, cuts, { partial = false } = {}) {
   const summary = { created: 0, reused: 0, removed: 0, forced_by_pins: 0 };
   project.db.tx(() => {
     const existingScenes = project.db.all('SELECT * FROM scenes WHERE merged_into IS NULL');
@@ -149,7 +170,8 @@ export function applySegmentation(project, sourceId, shotIds, cuts) {
       }
     });
     // boundary rows (explanations)
-    project.db.run('DELETE FROM scene_boundaries WHERE source_id=?', sourceId);
+    if (partial) for (const id of shotIds) project.db.run('DELETE FROM scene_boundaries WHERE shot_id=?', id);
+    else project.db.run('DELETE FROM scene_boundaries WHERE source_id=?', sourceId);
     cuts.forEach((c, n) => {
       const i = n + 1;
       const reasons = c.reasons.slice();
@@ -160,93 +182,156 @@ export function applySegmentation(project, sourceId, shotIds, cuts) {
     syncBoundaries(project, sourceId);
     audit(project, { actor: 'system', op: 'scenes.identified', entity_type: 'scene', entity_id: sourceId, data: { ...summary, scenes: segs.length, shots: shotIds.length } });
   });
-  return { ...summary, scenes: new Set([...project.db.all('SELECT DISTINCT scene_id FROM scene_shots ss JOIN shots s ON s.id=ss.shot_id WHERE s.source_id=?', sourceId).map((r) => r.scene_id)]).size };
+  return { ...summary, scenes: new Set([...project.db.all('SELECT DISTINCT scene_id FROM scene_shots ss JOIN shots s ON s.id=ss.shot_id WHERE s.source_id=?', sourceId).map((r) => r.scene_id)]).size, touched_scene_ids: [...new Set(project.db.all(`SELECT DISTINCT scene_id FROM scene_shots WHERE shot_id IN (${shotIds.map(() => '?').join(',')})`, ...shotIds).map((r) => r.scene_id))] };
 }
 
-/** the `scenes_identify` stage body (all sources) */
-export async function identifyScenes(project, { config, signal, progress = () => {}, runId = null, allowUnpriced = false }) {
-  const out = { sources: 0, shots: 0, scenes: 0, boundaries: 0, llm_boundary_calls: 0, llm_overrides: 0, summaries: 0, partial: false, signals_available: {} };
+/** group consecutive shot rows (source order) into runs: a partial identification handles each contiguous run on its own */
+function contiguousRuns(project, sourceId, subset) {
+  const all = project.db.all('SELECT id FROM shots WHERE source_id=? ORDER BY start', sourceId).map((r) => r.id);
+  const pos = new Map(all.map((id, i) => [id, i]));
+  const runs = []; let cur = [];
+  for (const s of subset) { if (cur.length && pos.get(s.id) !== pos.get(cur[cur.length - 1].id) + 1) { runs.push(cur); cur = []; } cur.push(s); }
+  if (cur.length) runs.push(cur);
+  return runs;
+}
+
+/**
+ * the `scenes_identify` stage body. `range` ({from,to} seconds; shots STARTING inside) / `shotIds` restrict it to a part of the video: only those shots are
+ * re-assigned, everything else (and every manually pinned shot) is left alone; the edges of the selection start/stop a scene (they are not re-scored).
+ */
+export async function identifyScenes(project, { config, signal, progress = () => {}, runId = null, allowUnpriced = false, range = null, shotIds = null }) {
+  const out = { sources: 0, shots: 0, scenes: 0, boundaries: 0, llm_boundary_calls: 0, llm_overrides: 0, summaries: 0, llm_calls: 0, partial: false, signals_available: {}, small_scenes_merged: 0, ambiguous_boundaries: 0, location_signal: {} };
+  const filter = !!(range || shotIds);
+  if (filter) out.selection = { range, shots: shotIds?.length ?? null };
   const llm = config.llm === 'off' ? null : optionalClient(project, 'text_generation', { stage: 'scenes_identify', signal, runId, allowUnpriced });
   const sources = project.sources();
+  const touched = new Set();
   let si = 0;
   for (const src of sources) {
-    progress(si / sources.length, `scoring ${src.id}`);
-    const { shots, features, ctx } = await loadInputs(project, src, config, { signal });
-    if (!shots.length) { si++; continue; }
-    out.sources++; out.shots += shots.length;
-    let stopped = false;
-    const adjudicate = llm ? async (cut, i) => {
-      if (stopped) return null;
-      const before = features.slice(Math.max(0, i - 3), i), after = features.slice(i, i + 3);
-      const pid = registerPrompt(project, SC);
-      const mk = (arr) => arr.map((f) => shotBrief(project, f, dialogueIn(project, src.id, f.start, f.end)));
-      const prompt = SC.buildBoundaryPrompt({ before: mk(before), after: mk(after), reasons: cut.reasons.filter((r) => r.available && r.signal !== 'llm') });
-      const key = `${cut.prev_shot_id}|${cut.shot_id}`, hash = hashObject({ prompt, model: llm.id, v: SC.PROMPT_VERSION });
-      const hit = project.unit('scene_boundary', key);
-      let r = hit && hit.input_hash === hash ? unj(hit.output) : null;
-      if (!r) {
-        try {
-          const res = await llm.call('generateText', { system: SC.system, prompt, jsonSchema: SC.boundarySchema, temperature: 0, maxTokens: 200 }, { promptVersion: pid, unit: key, estimate: { inputTokens: textTokens(SC.system) + textTokens(prompt), outputTokens: 60 } });
-          out.llm_boundary_calls++;
-          const v = res.json;
-          if (typeof v?.same_scene !== 'boolean') return null;
-          r = { same: v.same_scene, confidence: typeof v.confidence === 'number' ? v.confidence : 0, reason: String(v.reason ?? '').slice(0, 300) };
-          project.setUnit('scene_boundary', key, hash, r);
-        } catch (e) {
-          if (isAbort(e)) throw e;
-          if (isCapError(e)) { stopped = true; out.partial = true; out.stopped = 'spend_cap'; out.message = `stopped: ${e.message}; deterministic scene boundaries kept`; return null; }
-          return null;
-        }
+    progress(0.8 * (si / sources.length), `scoring ${src.id}`);
+    const subset = selectShots(project, { sourceIds: [src.id], shotIds: shotIds ?? undefined, range: range ?? undefined });
+    if (!subset.length) { si++; continue; }
+    out.sources++;
+    for (const run of filter ? contiguousRuns(project, src.id, subset) : [subset]) {
+      const { shots, features, ctx, location_stats } = await loadInputs(project, src, config, { signal, shots: filter ? run : null });
+      out.shots += shots.length;
+      out.location_signal = location_stats;
+      // pass 1: deterministic segmentation; pass 2 (only with a text model): the ambiguous boundaries are adjudicated in batches and the segmentation is redone with the verdicts
+      let seg = await segmentShots(features, config, ctx);
+      let verdicts = null;
+      const ambiguous = seg.cuts.filter((c) => Math.abs(c.score - config.threshold) <= config.llm_margin && !c.forced_join);
+      out.ambiguous_boundaries += ambiguous.length;
+      if (llm && ambiguous.length && !out.partial) {
+        verdicts = await adjudicateBatched(project, { llm, cuts: ambiguous, features, sourceId: src.id, config, out, signal });
+        if (verdicts.size) seg = await segmentShots(features, config, ctx, { adjudicate: (cut) => verdicts.get(cut.shot_id) ?? null });
       }
-      if (r.confidence < config.llm_min_confidence) return { decision: cut.decision, confidence: r.confidence, reason: `${r.reason} (confidence below ${config.llm_min_confidence}; not applied)` };
-      return { decision: r.same ? 'continue' : 'boundary', confidence: r.confidence, reason: r.reason };
-    } : undefined;
-    const { cuts, segments } = await segmentShots(features, config, ctx, { adjudicate });
-    out.llm_overrides += cuts.filter((c) => c.llm_override).length;
-    out.boundaries += cuts.filter((c) => c.decision === 'boundary').length;
-    for (const r of cuts[0]?.reasons ?? []) if (r.available) out.signals_available[r.signal] = true;
-    const ap = applySegmentation(project, src.id, shots.map((s) => s.id), cuts);
-    out.scenes += segments.length;
-    Object.assign(out, { created: (out.created ?? 0) + ap.created, reused: (out.reused ?? 0) + ap.reused, forced_by_pins: (out.forced_by_pins ?? 0) + ap.forced_by_pins });
+      let { cuts, segments } = seg;
+      const before = segments.length;
+      segments = mergeSmallSegments(features, cuts, segments, config);
+      out.small_scenes_merged += before - segments.length;
+      out.llm_overrides += cuts.filter((c) => c.llm_override).length;
+      out.boundaries += cuts.filter((c) => c.decision === 'boundary').length;
+      for (const r of cuts[0]?.reasons ?? []) if (r.available) out.signals_available[r.signal] = true;
+      const ap = applySegmentation(project, src.id, shots.map((s) => s.id), cuts, { partial: filter });
+      out.scenes += segments.length;
+      for (const id of ap.touched_scene_ids ?? []) touched.add(id);
+      Object.assign(out, { created: (out.created ?? 0) + ap.created, reused: (out.reused ?? 0) + ap.reused, forced_by_pins: (out.forced_by_pins ?? 0) + ap.forced_by_pins });
+    }
     si++;
   }
-  // LLM titles/summaries (sticky: user-written names and summaries are never replaced)
-  if (llm && !out.partial) {
-    const pid = registerPrompt(project, SC);
-    const scenes = project.db.all('SELECT * FROM scenes WHERE merged_into IS NULL ORDER BY source_id, start_shot_id');
-    let n = 0;
-    for (const sc of scenes) {
-      progress(0.8 + 0.2 * (n++ / Math.max(1, scenes.length)), `summarising ${sc.id}`);
-      if (sc.summary_edited && sc.name_edited) continue;
-      const sh = shotsOfScene(project, sc.id);
-      const view = sceneView(project, sc);
-      const payload = { shots: sh.map((s) => ({ shot_id: s.id, description: known(effectiveData(project.db.get('SELECT * FROM shot_analysis WHERE shot_id=?', s.id))?.description), dialogue: dialogueIn(project, s.source_id, s.start, s.end, 200) })),
-        location: view.location?.name ?? null, characters: view.characters.map((c) => c.name) };
-      if (!payload.shots.some((s) => s.description || s.dialogue)) continue;
-      const prompt = SC.buildSummaryPrompt({ scene: payload });
-      const hash = hashObject({ payload, model: llm.id, v: SC.PROMPT_VERSION });
-      const hit = project.unit('scene_summary', sc.id);
-      let r = hit && hit.input_hash === hash ? unj(hit.output) : null;
-      if (!r) {
-        try {
-          const res = await llm.call('generateText', { system: SC.system, prompt, jsonSchema: SC.summarySchema, temperature: 0.2, maxTokens: 300 }, { promptVersion: pid, unit: sc.id, estimate: { inputTokens: textTokens(SC.system) + textTokens(prompt), outputTokens: 120 } });
-          if (typeof res.json?.summary !== 'string' || !res.json.summary.trim()) continue;
-          r = { title: String(res.json.title ?? '').trim().slice(0, 80), summary: res.json.summary.trim().slice(0, 1200) };
-          project.setUnit('scene_summary', sc.id, hash, r);
-        } catch (e) {
-          if (isAbort(e)) throw e;
-          if (isCapError(e)) { out.partial = true; out.stopped = 'spend_cap'; out.message = `stopped: ${e.message}; scene summaries are partial`; break; }
-          continue;
-        }
-      }
-      const cur = sceneRow(project, sc.id);
-      project.db.run('UPDATE scenes SET summary=CASE WHEN summary_edited=1 THEN summary ELSE ? END, name=CASE WHEN name_edited=1 THEN name ELSE ? END, updated_at=? WHERE id=?', r.summary, r.title || cur.name, now(), sc.id);
-      out.summaries++;
-    }
-  }
+  // LLM titles/summaries, several scenes per call (sticky: user-written names and summaries are never replaced)
+  if (llm && !out.partial) await summariseScenes(project, { llm, config, out, progress, signal, only: filter ? touched : null });
   project.touch();
   project.emit('scenes.changed', { op: 'identify', ids: [], summary: out });
   return out;
+}
+
+/** ambiguous boundaries, several per call. Returns Map(shotId -> { decision, confidence, reason }) of verdicts to apply (confident ones only) */
+async function adjudicateBatched(project, { llm, cuts, features, sourceId, config, out, signal }) {
+  const pid = registerPrompt(project, SB);
+  const verdicts = new Map();
+  const todo = [];
+  for (const cut of cuts) {
+    const i = cut.index;
+    const mk = (arr) => arr.map((f) => shotBrief(project, f, dialogueIn(project, sourceId, f.start, f.end)));
+    const item = { id: cut.shot_id, before: mk(features.slice(Math.max(0, i - 3), i)), after: mk(features.slice(i, i + 3)), reasons: cut.reasons.filter((r) => r.available && !['llm', 'agreement', 'min_length'].includes(r.signal) && r.evidence != null) };
+    const key = `${cut.prev_shot_id}|${cut.shot_id}`, hash = hashObject({ b: item.before, a: item.after, r: item.reasons.map((r) => [r.signal, r.evidence]), model: llm.id, v: SB.PROMPT_VERSION });
+    const hit = project.unit('scene_boundary', key);
+    const cached = hit && hit.input_hash === hash ? unj(hit.output) : null;
+    if (cached) { verdicts.set(cut.shot_id, toVerdict(cached, cut, config)); continue; }
+    todo.push({ cut, item, key, hash });
+  }
+  for (let k = 0; k < todo.length; k += config.llm_window) {
+    const group = todo.slice(k, k + config.llm_window);
+    const prompt = SB.buildBoundariesPrompt({ items: group.map((g) => g.item) });
+    try {
+      const res = await llm.call('generateText', { system: SB.system, prompt, jsonSchema: SB.boundariesSchema, temperature: 0, maxTokens: 100 * group.length + 100 },
+        { promptVersion: pid, unit: `boundaries:${group.map((g) => g.cut.shot_id).join('+')}`.slice(0, 200), estimate: { inputTokens: textTokens(SB.system) + textTokens(prompt), outputTokens: 50 * group.length } });
+      out.llm_boundary_calls++; out.llm_calls++;
+      const byId = new Map((Array.isArray(res.json?.results) ? res.json.results : []).filter((x) => x && typeof x === 'object').map((x) => [String(x.id), x]));
+      for (const g of group) {
+        const v = byId.get(g.cut.shot_id);
+        if (typeof v?.same_scene !== 'boolean') continue;
+        const r = { same: v.same_scene, confidence: typeof v.confidence === 'number' ? v.confidence : 0, reason: String(v.reason ?? '').slice(0, 300) };
+        project.setUnit('scene_boundary', g.key, g.hash, r);
+        verdicts.set(g.cut.shot_id, toVerdict(r, g.cut, config));
+      }
+    } catch (e) {
+      if (isAbort(e)) throw e;
+      if (isCapError(e)) { out.partial = true; out.stopped = stopKind(e); out.message = `stopped: ${e.message}; deterministic scene boundaries kept`; break; }
+    }
+  }
+  return verdicts;
+}
+function toVerdict(r, cut, config) {
+  if (r.confidence < config.llm_min_confidence) return { decision: cut.decision, confidence: r.confidence, reason: `${r.reason} (confidence below ${config.llm_min_confidence}; not applied)` };
+  return { decision: r.same ? 'continue' : 'boundary', confidence: r.confidence, reason: r.reason };
+}
+
+async function summariseScenes(project, { llm, config, out, progress, signal, only }) {
+  const pid = registerPrompt(project, SB);
+  let scenes = project.db.all('SELECT * FROM scenes WHERE merged_into IS NULL ORDER BY source_id, start_shot_id');
+  if (only) scenes = scenes.filter((sc) => only.has(sc.id));
+  const todo = [];
+  for (const sc of scenes) {
+    if (sc.summary_edited && sc.name_edited) continue;
+    const sh = shotsOfScene(project, sc.id);
+    const view = sceneView(project, sc);
+    const payload = { id: sc.id, shots: sh.map((s) => ({ shot_id: s.id, description: known(effectiveData(project.db.get('SELECT * FROM shot_analysis WHERE shot_id=?', s.id))?.description), dialogue: dialogueIn(project, s.source_id, s.start, s.end, 200) })),
+      location: view.location?.name ?? null, characters: view.characters.map((c) => c.name) };
+    if (!payload.shots.some((s) => s.description || s.dialogue)) continue;
+    const hash = hashObject({ payload, model: llm.id, v: SB.PROMPT_VERSION });
+    const hit = project.unit('scene_summary', sc.id);
+    const cached = hit && hit.input_hash === hash ? unj(hit.output) : null;
+    if (cached) { applySummary(project, sc.id, cached, out); continue; }
+    todo.push({ sc, payload, hash });
+  }
+  for (let k = 0; k < todo.length; k += config.llm_batch) {
+    const group = todo.slice(k, k + config.llm_batch);
+    progress(0.8 + 0.2 * (k / Math.max(1, todo.length)), `summarising ${group.length} scene(s)`);
+    const prompt = SB.buildSummariesPrompt({ items: group.map((g) => g.payload) });
+    try {
+      const res = await llm.call('generateText', { system: SB.system, prompt, jsonSchema: SB.summariesSchema, temperature: 0.2, maxTokens: 250 * group.length + 100 },
+        { promptVersion: pid, unit: `summaries:${group.map((g) => g.sc.id).join('+')}`.slice(0, 200), estimate: { inputTokens: textTokens(SB.system) + textTokens(prompt), outputTokens: 110 * group.length } });
+      out.llm_calls++;
+      const byId = new Map((Array.isArray(res.json?.results) ? res.json.results : []).filter((x) => x && typeof x === 'object').map((x) => [String(x.id), x]));
+      for (const g of group) {
+        const v = byId.get(g.sc.id);
+        if (typeof v?.summary !== 'string' || !v.summary.trim()) continue;
+        const r = { title: String(v.title ?? '').trim().slice(0, 80), summary: v.summary.trim().slice(0, 1200) };
+        project.setUnit('scene_summary', g.sc.id, g.hash, r);
+        applySummary(project, g.sc.id, r, out);
+      }
+    } catch (e) {
+      if (isAbort(e)) throw e;
+      if (isCapError(e)) { out.partial = true; out.stopped = stopKind(e); out.message = `stopped: ${e.message}; scene summaries are partial`; break; }
+    }
+  }
+}
+function applySummary(project, sceneId, r, out) {
+  const cur = sceneRow(project, sceneId);
+  project.db.run('UPDATE scenes SET summary=CASE WHEN summary_edited=1 THEN summary ELSE ? END, name=CASE WHEN name_edited=1 THEN name ELSE ? END, updated_at=? WHERE id=?', r.summary, r.title || cur.name, now(), sceneId);
+  out.summaries++;
 }
 
 // ---------- views

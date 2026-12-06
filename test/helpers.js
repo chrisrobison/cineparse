@@ -88,3 +88,17 @@ export async function makeStatic(path) {
   await ff([...src('smptebars=s=160x120:r=25', 3), '-vf', 'format=yuv420p', ...ENC, path]);
   return { duration: 3 };
 }
+/** Dark, low-contrast footage: three 2 s clips (different textures) squeezed into luma 8..40; cuts at 2 and 4. Hard cuts here stay below scdet's default threshold. */
+export async function makeDarkCuts(path) {
+  const dark = 'format=gray,lutyuv=y=val*0.12+10,format=yuv420p';
+  await ff([...src(`testsrc2=${S}`, 2), ...src(`rgbtestsrc=${S}`, 2), ...src(`smptebars=${S}`, 2),
+    '-filter_complex', `[0:v]${dark}[a];[1:v]${dark}[b];[2:v]${dark}[c];[a][b][c]concat=n=3:v=1:a=0,format=yuv420p[v]`, '-map', '[v]', ...ENC, path]);
+  return { cuts: [2, 4], duration: 6 };
+}
+/** A static textured subject (centre) in front of a background that changes colour/pattern every frame (time-lapse). No real cuts in 5 s. */
+export async function makeTimelapse(path) {
+  await ff(['-t', '5', '-f', 'lavfi', '-i', `nullsrc=${S},geq=lum='128+110*sin(floor(T*3)*2.1+X/15+Y/25)':cb=128:cr=128`,
+    '-t', '5', '-f', 'lavfi', '-i', 'testsrc2=s=96x72:r=25',
+    '-filter_complex', '[0:v][1:v]overlay=32:24,format=yuv420p[v]', '-map', '[v]', ...ENC, path]);
+  return { cuts: [], duration: 5 };
+}

@@ -7,7 +7,7 @@ import { detectCli } from '../providers/cli-detect.js';
 import { CLI_KINDS, isCliKind, isCliRecord } from '../providers/cli-config.js';
 import { resolveAll, readRaw } from '../providers/gateway.js';
 import { spendSummary } from '../providers/spend.js';
-import { estimateStages } from '../semantic/estimate.js';
+import { estimateStages, selectionOf } from '../semantic/estimate.js';
 import { AI_STAGES } from '../stages/index.js';
 import { analysisView, saveUserEdit, resolveReview, revertUserEdit, listAnalyses } from '../semantic/analysis.js';
 import { modelIdFor } from '../providers/gateway.js';
@@ -67,15 +67,17 @@ export function addSemanticRoutes({ add, proj, idle, startJob }) {
   });
   add('POST', `${P}/ai/estimate`, async (ctx) => {
     const p = proj(ctx); const b = ctx.body;
-    return { body: estimateStages(p, b.stages ?? AI_STAGES, { sourceIds: sourcesOf(p, b), shotIds: b.shots, force: b.force === true }) };
+    return { body: estimateStages(p, b.stages ?? AI_STAGES, { sourceIds: sourcesOf(p, b), shots: b.shots, range: b.range, force: b.force === true }) };
   });
 
   // ---------- analysis
   const job = (kind, stage, key) => async (ctx) => {
     const p = proj(ctx); const b = ctx.body; const o = cfgOver(p, b);
-    if (b.dry_run === true) return { body: { dry_run: true, estimate: estimateStages(p, [stage], { sourceIds: sourcesOf(p, b), shotIds: b.shots, force: b.force === true }) } };
-    if (b.shots) for (const id of b.shots) if (!p.db.get('SELECT 1 x FROM shots WHERE id=?', id)) throw notFound(`Shot ${id}`);
-    const extra = { ...(b.shots ? { shotIds: b.shots } : {}), ...(b.allow_unpriced ? { allow_unpriced: true } : {}) };
+    if (b.dry_run === true) return { body: { dry_run: true, estimate: estimateStages(p, [stage], { sourceIds: sourcesOf(p, b), shots: b.shots, range: b.range, force: b.force === true }) } };
+    // --shots (ids, "a-b" ranges) and --range (seconds) narrow the stages that can honour it (analyze, scenes_identify)
+    let sel = null;
+    if (b.shots || b.range) { sel = selectionOf(p, { shots: b.shots, range: b.range, sourceIds: stage === 'analyze' || stage === 'transcribe' ? sourcesOf(p, b) : undefined }); }
+    const extra = { ...(sel?.filtered && ['analyze', 'scenes_identify'].includes(stage) ? { shotIds: sel.shotIds } : {}), ...(b.allow_unpriced ? { allow_unpriced: true } : {}) };
     return startJob(p, kind, ({ signal }) => runStages(p, [stage], { sourceIds: stage === 'analyze' || stage === 'transcribe' ? sourcesOf(p, b) : undefined, overrides: key ? { [key]: o[key] } : {}, force: b.force ? [stage] : false, signal, extra: { [stage]: extra } }));
   };
   add('POST', `${P}/analyze`, job('analyze', 'analyze', 'analyze'));
@@ -99,6 +101,10 @@ export function addSemanticRoutes({ add, proj, idle, startJob }) {
   add('POST', `${P}/catalog/assets/:id/reject`, async (ctx) => ({ body: { asset: C.setStatus(proj(ctx), ctx.params.id, 'rejected') } }));
   add('POST', `${P}/catalog/assets/:id/restore`, async (ctx) => ({ body: { asset: C.setStatus(proj(ctx), ctx.params.id, 'proposed') } }));
   add('POST', `${P}/catalog/assets/:id/merge`, async (ctx) => ({ body: { asset: C.mergeAssets(proj(ctx), ctx.params.id, ctx.body.from) } }));
+  add('POST', `${P}/catalog/assets/:id/unmerge`, async (ctx) => ({ body: C.unmergeAssets(proj(ctx), { target: ctx.params.id, from: ctx.body.from, mergeId: ctx.body.merge_id }) }));
+  add('GET', `${P}/catalog/auto-merges`, async (ctx) => ({ body: { merges: C.listMerges(proj(ctx), { status: ctx.query.status ?? 'auto_merged', kind: ctx.query.kind, limit: ctx.query.limit }) } }));
+  add('POST', `${P}/catalog/auto-merges/:id/undo`, async (ctx) => ({ body: C.unmergeAssets(proj(ctx), { mergeId: ctx.params.id }) }));
+  add('POST', `${P}/catalog/auto-merges/:id/keep`, async (ctx) => ({ body: { merge: C.keepMerge(proj(ctx), ctx.params.id) } }));
   add('POST', `${P}/catalog/assets/:id/split`, async (ctx) => ({ status: 201, body: C.splitAsset(proj(ctx), ctx.params.id, ctx.body) }));
   add('POST', `${P}/catalog/assets/:id/link`, async (ctx) => ({ body: { asset: C.linkShot(proj(ctx), ctx.params.id, ctx.body.shot, ctx.body) } }));
   add('POST', `${P}/catalog/assets/:id/unlink`, async (ctx) => ({ body: { asset: C.unlinkShot(proj(ctx), ctx.params.id, ctx.body.shot, ctx.body.role) } }));

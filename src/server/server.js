@@ -167,10 +167,13 @@ export function createApp({ workspace = new Workspace(), bus = workspace.bus, we
   }
   add('POST', '/api/projects/:p/pipeline/run', async (ctx) => {
     const p = proj(ctx); const b = ctx.body; const overrides = overridesOf(p, b);
-    const opts = { stages: b.stages, sourceIds: sourcesFrom(p, b), overrides, force: b.force === true ? true : (Array.isArray(b.force) ? b.force : false), retries: b.retries, ai: b.ai === true, maxCostUsd: b.max_cost_usd, allowUnpriced: b.allow_unpriced === true };
+    const opts = { stages: b.stages, sourceIds: sourcesFrom(p, b), overrides, force: b.force === true ? true : (Array.isArray(b.force) ? b.force : false), retries: b.retries, ai: b.ai === true, maxCostUsd: b.max_cost_usd, allowUnpriced: b.allow_unpriced === true, shots: b.shots, range: b.range };
     if (b.dry_run === true) return { body: dryRunPipeline(p, opts) };
-    if (opts.ai) preflightAi(p, opts);   // refuses (402 COST_LIMIT) BEFORE a job is created
-    return startJob(p, 'pipeline', ({ signal }) => runPipeline(p, { ...opts, signal }));
+    const est = opts.ai ? preflightAi(p, opts) : null;   // refuses (402 COST_LIMIT) BEFORE a job is created
+    const r = startJob(p, 'pipeline', ({ signal }) => runPipeline(p, { ...opts, signal }));
+    // up-front warning: stages that will not fit the remaining call/token/spend cap are listed (the run still starts and stops PARTIAL, resumable)
+    if (est?.cap_plan?.message) r.body.cap_warning = { message: est.cap_plan.message, wont_fit: est.cap_plan.wont_fit, cap_plan: est.cap_plan };
+    return r;
   });
   add('POST', '/api/projects/:p/pipeline/cancel', async (ctx) => ({ body: { job: jobs.cancel(proj(ctx).slug) } }));
   add('POST', '/api/projects/:p/pipeline/retry', async (ctx) => { const p = proj(ctx); return startJob(p, 'retry', ({ signal }) => retryFailed(p, { signal, retries: ctx.body.retries })); });

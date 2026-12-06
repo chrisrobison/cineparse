@@ -12,25 +12,35 @@ const r4 = (x) => Math.round(x * 1e4) / 1e4;
 /**
  * shot: { id, start, end, location: key|null, characters: Set<key>, tod: string|null, framing: string|null, transition_in, prev_transition_out? }
  * ctx: { silences: [{start,end}]|null (null = audio not analysed), dialogue: [{start,end}]|null (null = no transcript),
- *        similarity(i, j) -> 0..1|null (visual similarity between shots i and j) }
+ *        similarity(i, j) -> 0..1|null (visual similarity between shots i and j),
+ *        locationSimilarity?(keyA, keyB) -> 0..1|null (identity/similarity of two consolidated locations; null = unknown),
+ *        locationUnreliable?: boolean (nearly every shot has its own location asset: the location signal is down-weighted and cannot count as an agreeing signal) }
+ * A boundary needs score >= threshold AND at least cfg.min_signals reliable signals with evidence >= cfg.signal_evidence (a lone strong signal is not enough).
  */
 export function scoreCut(shots, i, sceneStart, cfg, ctx) {
   const cur = shots[i], prev = shots[i - 1];
   const w = shots.slice(Math.max(sceneStart, i - cfg.lookback), i);
   const cutT = cur.start;
   const reasons = [];
-  const add = (signal, available, evidence, detail) => reasons.push({ signal, weight: cfg.weights[signal] ?? 0, available, evidence: available ? r4(clamp01(evidence)) : null, detail });
+  const add = (signal, available, evidence, detail, extra = {}) => reasons.push({ signal, weight: cfg.weights[signal] ?? 0, available, evidence: available ? r4(clamp01(evidence)) : null, detail, ...extra });
   const next = shots[i + 1];
   const nextInWindow = (pred) => next && w.some((x) => pred(x, next));
 
-  // location
+  // location (consolidated asset ids; similar-but-distinct locations are softened; unreliable evidence is down-weighted)
   const wLocs = new Set(w.map((x) => x.location).filter(Boolean));
   let locEv = null;
+  const unreliable = !!ctx.locationUnreliable;
   if (cur.location && wLocs.size) {
+    let best = null;
+    if (!wLocs.has(cur.location) && ctx.locationSimilarity) for (const l of wLocs) { const sim = ctx.locationSimilarity(cur.location, l); if (sim != null && (best == null || sim > best)) best = sim; }
     if (wLocs.has(cur.location)) locEv = 0;
     else if (nextInWindow((x, n) => n.location && x.location === n.location)) locEv = 0.3;
+    else if (best != null && best >= 0.35) locEv = clamp01(1 - (best - 0.35) / 0.4);
     else locEv = 1;
-    add('location', true, locEv, locEv === 0 ? `"${cur.location}" already appears in the open scene (window of ${w.length})` : locEv === 0.3 ? `"${cur.location}" is new, but the next shot returns to ${[...wLocs].join('/')} (intercut)` : `"${cur.location}" does not appear in the open scene (${[...wLocs].join(', ')})`);
+    const sw = unreliable ? cfg.weights.location * (cfg.location_unreliable_scale ?? 0.25) : undefined;
+    add('location', true, locEv, (locEv === 0 ? `"${cur.location}" already appears in the open scene (window of ${w.length})` : locEv === 0.3 && !(best != null && best >= 0.35) ? `"${cur.location}" is new, but the next shot returns to ${[...wLocs].join('/')} (intercut)` : best != null && best >= 0.35 && locEv < 1 ? `"${cur.location}" is a different location asset but similar (${best.toFixed(2)}) to one in the open scene` : `"${cur.location}" does not appear in the open scene (${[...wLocs].join(', ')})`) + (unreliable ? '; location evidence is unreliable in this source (nearly every shot has its own location asset): low weight, not counted as an agreeing signal' : ''),
+      unreliable ? { reliable: false } : {});
+    if (unreliable) reasons[reasons.length - 1].weight = sw;
   } else add('location', false, 0, 'location unknown for this shot or the window');
 
   // characters
@@ -94,7 +104,17 @@ export function scoreCut(shots, i, sceneStart, cfg, ctx) {
   let score = den ? num / den : 0;
   const forcedJoin = spans;
   if (forcedJoin) score = Math.min(score, cfg.threshold * 0.5);
-  return { index: i, shot_id: cur.id, prev_shot_id: prev.id, score: r4(score), threshold: cfg.threshold, decision: score >= cfg.threshold ? 'boundary' : 'continue', forced_join: forcedJoin, reasons };
+  // agreement: independent signals that point to a boundary (a hard cut carries no information, so the transition counts only when it is a fade/dissolve)
+  const th = cfg.signal_evidence ?? 0.6, minSignals = cfg.min_signals ?? 1;
+  const usable = reasons.filter((r) => r.available && r.reliable !== false && (r.signal !== 'transition' || r.evidence >= th));
+  const agreeing = usable.filter((r) => r.evidence >= th).map((r) => r.signal);
+  const need = Math.min(minSignals, Math.max(1, usable.length));
+  let decision = score >= cfg.threshold ? 'boundary' : 'continue';
+  if (decision === 'boundary' && agreeing.length < need) {
+    decision = 'continue';
+    reasons.push({ signal: 'agreement', weight: 0, available: true, evidence: 0, detail: `score ${r4(score)} reaches the threshold, but only ${agreeing.length} signal(s) agree (${agreeing.join(', ') || 'none'}); ${need} needed` });
+  } else if (decision === 'boundary') reasons.push({ signal: 'agreement', weight: 0, available: true, evidence: 1, detail: `${agreeing.length} signal(s) agree: ${agreeing.join(', ')}` });
+  return { index: i, shot_id: cur.id, prev_shot_id: prev.id, score: r4(score), threshold: cfg.threshold, decision, forced_join: forcedJoin, agreeing, reasons };
 }
 
 /**
@@ -117,4 +137,27 @@ export async function segmentShots(shots, cfg, ctx, { adjudicate } = {}) {
   }
   if (cur.length) segments.push(cur);
   return { cuts, segments };
+}
+
+/**
+ * Minimum scene length post-pass. A scene shorter than BOTH cfg.min_scene_shots shots and cfg.min_scene_seconds seconds is merged into the
+ * neighbour across its WEAKER boundary (lower score). Mutates `cuts` (decision -> 'continue' + a 'min_length' reason) and returns the new segments.
+ * shots: feature objects (start/end); cuts[n] is the cut between shots n and n+1; segments: [[shotIndex...]].
+ */
+export function mergeSmallSegments(shots, cuts, segments, cfg) {
+  const minShots = cfg.min_scene_shots ?? 1, minSecs = cfg.min_scene_seconds ?? 0;
+  const segs = segments.map((a) => [...a]);
+  const dur = (g) => shots[g[g.length - 1]].end - shots[g[0]].start;
+  const small = (g) => g.length < minShots && dur(g) < minSecs;
+  for (;;) {
+    let k = -1, best = Infinity;
+    segs.forEach((g, n) => { if (segs.length > 1 && small(g) && g.length * 1e6 + dur(g) < best) { k = n; best = g.length * 1e6 + dur(g); } });
+    if (k < 0) return segs;
+    const left = k > 0 ? cuts[segs[k][0] - 1] : null, right = k < segs.length - 1 ? cuts[segs[k][segs[k].length - 1]] : null;
+    const toLeft = left && (!right || left.score <= right.score);
+    const cut = toLeft ? left : right;
+    cut.reasons.push({ signal: 'min_length', weight: 0, available: true, evidence: 0, detail: `scene of ${segs[k].length} shot(s) / ${dur(segs[k]).toFixed(1)} s is shorter than ${minShots} shots and ${minSecs} s; merged with the ${toLeft ? 'previous' : 'next'} scene (weaker boundary, score ${cut.score})` });
+    cut.decision = 'continue'; cut.min_length_merge = true;
+    if (toLeft) { segs[k - 1].push(...segs[k]); segs.splice(k, 1); } else { segs[k + 1].unshift(...segs[k]); segs.splice(k, 1); }
+  }
 }

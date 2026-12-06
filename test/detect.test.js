@@ -1,7 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { tmpDir, cleanup, newWorkspace, makeCuts, makeFade, makeDissolve, makeMotion, makeRotate, makeVfr, ff, detectVideo, match, snapshot } from './helpers.js';
+import { tmpDir, cleanup, newWorkspace, makeCuts, makeFade, makeDissolve, makeMotion, makeRotate, makeVfr, makeDarkCuts, makeTimelapse, ff, detectVideo, match, snapshot } from './helpers.js';
 import { enforceMinDuration } from '../src/detectors/boundaries.js';
 import { runStages, detectRange } from '../src/pipeline.js';
 import { updateShotMeta, splitShot } from '../src/shots.js';
@@ -15,6 +15,7 @@ before(async () => {
   const mk = async (k, fn) => { files[k] = join(dir, `${k}.mp4`); truth[k] = await fn(files[k]); };
   await mk('cuts', makeCuts); await mk('fade', makeFade); await mk('dissolve', makeDissolve);
   await mk('motion', makeMotion); await mk('rotate', makeRotate); await mk('vfr', makeVfr);
+  await mk('dark', makeDarkCuts); await mk('timelapse', makeTimelapse);
 });
 after(() => cleanup(dir));
 const acc = (t, name, expected, got, tol) => {
@@ -158,4 +159,34 @@ test('detector registry: unknown detector is a clear error; custom detectors can
   assert.ok(listDetectors().some((d) => d.name === 'fixed-test'));
   const { boundaries } = await detectVideo(ws, 'custom', files.cuts, { overrides: { detect: { detector: 'fixed-test' } } });
   assert.deepEqual(boundaries, [5]);
+});
+
+test('refine pass: hard cuts inside dark low-contrast footage that scdet misses are found, marked detector=refine', async (t) => {
+  const off = await detectVideo(ws, 'dark_off', files.dark, { overrides: { detect: { refine: { enabled: false } } } });
+  assert.deepEqual(off.boundaries, [], 'scdet alone misses the dark cuts (this is why the pass exists)');
+  const on = await detectVideo(ws, 'dark_on', files.dark);
+  const m = acc(t, 'dark_low_contrast', truth.dark.cuts, on.boundaries, 0.08);
+  assert.equal(m.tp, 2); assert.equal(m.fp, 0);
+  assert.ok(on.shots.slice(1).every((s) => s.detector === 'refine' && s.transition_in === 'refined_cut'), 'added boundaries carry a distinct detector and transition');
+  assert.equal(on.shots[0].transition_out, 'refined_cut');
+  assert.equal(JSON.parse(on.shots[1].raw_scores).detector, 'refine');
+});
+
+test('refine pass: a time-lapse behind a static subject does not split into many shots; precision stays 1.0 on the other fixtures', async (t) => {
+  const on = await detectVideo(ws, 'tl_on', files.timelapse);
+  assert.equal(on.shots.length, 1, `got ${on.boundaries}`);
+  const off = await detectVideo(ws, 'tl_off', files.timelapse, { overrides: { detect: { refine: { enabled: true, timelapse_guard: false } } } });
+  assert.ok(off.shots.length > 2, 'without the guard the changing background is split (fixture sanity)');
+  const { boundaries } = await detectVideo(ws, 'cuts_refine', files.cuts);
+  assert.equal(match(truth.cuts.cuts, boundaries, 0.04).fp, 0);
+});
+
+test('refine pass never alters manual shots on re-detection', async () => {
+  const p = (await detectVideo(ws, 'dark_manual', files.dark)).p;
+  const src = p.sources()[0].id;
+  const first = p.db.get('SELECT id FROM shots ORDER BY start LIMIT 1').id;
+  splitShot(p, first, 1);
+  await runStages(p, ['detect'], { force: true, overrides: { detect: { refine: { enabled: true, min_shot_seconds: 0.6 } } } });
+  const manual = p.db.all(`SELECT start FROM shots WHERE review_status='manual' OR detector='manual' ORDER BY start`);
+  assert.ok(manual.some((s) => Math.abs(s.start - 1) < 1e-3), 'the manual split at 1.0 s survives');
 });

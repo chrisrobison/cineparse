@@ -1,12 +1,12 @@
 // Phase 2 CLI commands: analyze, transcribe, assets, locations, scenes, dialogue, providers, cost, spend.
-import { runStages } from '../pipeline.js';
+import { runStages, resumeHint } from '../pipeline.js';
 import { upsertProvider, listProviderRecords, requireProviderRecord, removeProvider, maskProvider, setGlobalLimits } from '../providers/store.js';
 import { adapterFor } from '../providers/index.js';
 import { detectCli } from '../providers/cli-detect.js';
 import { CLI_KINDS, isCliKind } from '../providers/cli-config.js';
 import { resolveAll } from '../providers/gateway.js';
 import { spendSummary } from '../providers/spend.js';
-import { estimateStages } from '../semantic/estimate.js';
+import { estimateStages, selectionOf } from '../semantic/estimate.js';
 import { AI_STAGES } from '../stages/index.js';
 import * as C from '../semantic/catalog.js';
 import * as S from '../semantic/scenes.js';
@@ -29,6 +29,9 @@ export function printEstimate(est) {
   const sub = est.total.subscription;
   if (est.total.billing === 'subscription') console.log(`total: ${est.total.calls} call(s), ~${est.total.input_tokens + est.total.output_tokens} tokens, ~${secs(est.total.est_seconds)}; ${SUB}`);
   else console.log(`total: ${est.total.calls} call(s), estimated cost ${usd(est.total.cost_usd)}${est.total.cost_usd == null ? ` (known part ${usd(est.total.cost_usd_known_part)}; unpriced: ${est.total.unpriced_stages.join(', ')})` : ''}${sub.calls ? `; plus ${sub.calls} call(s), ~${sub.input_tokens + sub.output_tokens} tokens of ${SUB}` : ''}`);
+  if (est.selection?.filtered) console.log(`selection: ${est.selection.shots} of ${est.selection.of} shots`);
+  if (est.total.est_seconds) console.log(`estimated time: ~${secs(est.total.est_seconds)} (${est.stages.filter((e) => e.est_seconds).map((e) => `${e.stage} ${secs(e.est_seconds)}`).join(', ')})`);
+  if (est.cap_plan?.message) console.log(`WARNING: ${est.cap_plan.message}`);
   for (const c of est.usage_caps ?? []) console.log(`${c.scope} ${c.metric} cap: ${c.used} of ${c.limit} used${c.would_exceed ? '  -> WOULD EXCEED, the run will stop and can be resumed' : ''}`);
   if (est.remaining_budget_usd != null) console.log(`remaining budget under caps: ${usd(est.remaining_budget_usd)}${est.within_caps === false ? '  -> EXCEEDS CAPS' : ''}`);
   for (const u of est.unconfigured) console.log(`note: ${u.stage} needs a ${u.capability} provider (none configured; it would be skipped)`);
@@ -47,11 +50,20 @@ function applyProviders(p, f, caps) {
 
 export async function runSemantic(cmd, args, f, { getProject, common, makeUi, summarize, signal }) {
   const json = (o) => console.log(JSON.stringify(o, null, 2));
+  // --shots a,b | shot_0003-shot_0010 | 3-10 and --range 10-60 (seconds; shots STARTING inside) narrow estimates and the stages that can honour them
+  const selFlags = () => ({ shots: f.shots, range: f.range });
   const stageRun = async (p, stage, caps, extra = {}) => {
     applyProviders(p, f, caps);
-    if (f['dry-run']) { const est = estimateStages(p, [stage], { sourceIds: common(p).sourceIds, force: f.force === true }); if (f.json) json(est); else printEstimate(est); return 0; }
+    const sel = (f.shots || f.range) ? selectionOf(p, { ...selFlags(), sourceIds: common(p).sourceIds }) : null;
+    if (sel?.filtered && ['analyze', 'scenes_identify'].includes(stage)) extra = { ...extra, shotIds: sel.shotIds };
+    else if (sel?.filtered && !f['dry-run']) console.log(`note: ${stage} always works on the whole project; --shots/--range only narrow its estimate`);
+    if (f['dry-run']) { const est = estimateStages(p, [stage], { sourceIds: common(p).sourceIds, ...selFlags(), force: f.force === true }); if (f.json) json(est); else printEstimate(est); return 0; }
+    {
+      const est = estimateStages(p, [stage], { sourceIds: common(p).sourceIds, ...selFlags(), force: f.force === true });
+      if (est.cap_plan?.message) console.log(`WARNING: ${est.cap_plan.message}`);
+    }
     if (f['max-cost'] !== undefined) {
-      const est = estimateStages(p, [stage], { sourceIds: common(p).sourceIds, force: f.force === true });
+      const est = estimateStages(p, [stage], { sourceIds: common(p).sourceIds, ...selFlags(), force: f.force === true });
       const max = num(f['max-cost'], 'max-cost');
       if (est.total.unpriced_stages.length && !f['allow-unpriced'] && est.total.calls) throw new Error('--max-cost given but the cost is unknown (unpriced model); add prices to the provider or pass --allow-unpriced');
       if (est.total.cost_usd != null && est.total.cost_usd > max) throw new Error(`estimated cost ${usd(est.total.cost_usd)} exceeds --max-cost ${usd(max)}`);
@@ -59,18 +71,18 @@ export async function runSemantic(cmd, args, f, { getProject, common, makeUi, su
     const ui = makeUi(p);
     try {
       const results = await runStages(p, [stage], { ...common(p), force: f.force ? [stage] : false, extra: { [stage]: { ...extra, ...(f['allow-unpriced'] ? { allow_unpriced: true } : {}) } } });
-      for (const r of results.filter((x) => x.stage === stage)) { if (r.status === 'skipped') console.log(`${stage} ${r.scope}: skipped - ${r.error}`); if (r.partial) console.log(`${stage}: PARTIAL - ${r.message} (re-run to resume)`); }
+      for (const r of results.filter((x) => x.stage === stage)) { if (r.status === 'skipped') console.log(`${stage} ${r.scope}: skipped - ${r.error}`); if (r.partial) console.log(`${stage}: PARTIAL - ${r.message}\n  to resume: ${resumeHint(stage, r.stopped)}`); }
       return summarize(results.filter((r) => r.status !== 'skipped')) || (results.some((r) => r.partial) ? 3 : 0);
     } finally { ui.stop(); }
   };
 
   switch (cmd) {
-    case 'analyze': return stageRun(getProject(), 'analyze', 'image_analysis', f.shots ? { shotIds: f.shots.split(',') } : {});
+    case 'analyze': return stageRun(getProject(), 'analyze', 'image_analysis');
     case 'transcribe': return stageRun(getProject(), 'transcribe', 'speech_transcription');
     case 'cost': {
-      if (args[0] !== 'estimate') throw new Error('usage: cost estimate [--stages analyze,transcribe,...] [--source id] [--json]');
+      if (args[0] !== 'estimate') throw new Error('usage: cost estimate [--stages analyze,transcribe,...] [--source id] [--shots a,b|shot_0003-shot_0010] [--range 10-60] [--json]');
       const p = getProject(); applyProviders(p, f, 'image_analysis');
-      const est = estimateStages(p, f.stages ? f.stages.split(',') : AI_STAGES, { sourceIds: common(p).sourceIds, force: f.force === true });
+      const est = estimateStages(p, f.stages ? f.stages.split(',') : AI_STAGES, { sourceIds: common(p).sourceIds, ...selFlags(), force: f.force === true });
       if (f.json) json(est); else printEstimate(est);
       return 0;
     }
@@ -163,10 +175,19 @@ export async function runSemantic(cmd, args, f, { getProject, common, makeUi, su
         }
         case 'proposals': table(C.proposals(p, { status: f.status ?? 'open' }).map((x) => ({ id: x.id, a: x.a?.name ?? x.a_id, b: x.b?.name ?? x.b_id, score: x.score, rationale: String(x.rationale ?? '').slice(0, 70) })), ['id', 'a', 'b', 'score', 'rationale']); return 0;
         case 'merge': if (!a || !b) throw new Error('usage: assets merge <target_id> <from_id>'); C.mergeAssets(p, a, b); console.log(`merged ${b} into ${a}`); return 0;
+        case 'unmerge': {
+          if (!a) throw new Error('usage: assets unmerge <merge_id> | assets unmerge <target_id> <from_id>');
+          C.unmergeAssets(p, b ? { target: a, from: b } : { mergeId: a }); console.log('unmerged (the pair will not be proposed again)'); return 0;
+        }
+        case 'auto-merged': {
+          const l = C.listMerges(p, { status: f.status ?? 'auto_merged' });
+          if (f.json) { json(l); return 0; }
+          table(l.map((m) => ({ id: m.id, status: m.status, kept: m.target.name, absorbed: m.from.name, type: m.type, conf: m.evidence?.verdict?.confidence ?? '', by: m.evidence?.verdict?.verified_by ?? 'text' })), ['id', 'status', 'kept', 'absorbed', 'type', 'conf', 'by']); return 0;
+        }
         case 'rename': if (!a || !b) throw new Error('usage: assets rename <id> <new name>'); C.updateAsset(p, a, { name: args.slice(2).join(' ') }); console.log('renamed'); return 0;
         case 'confirm': if (!a) throw new Error('usage: assets confirm <id>'); C.setStatus(p, a, 'confirmed'); console.log(`${a} confirmed`); return 0;
         case 'reject': if (!a) throw new Error('usage: assets reject <id>'); C.setStatus(p, a, 'rejected'); console.log(`${a} rejected`); return 0;
-        default: throw new Error('usage: assets discover|list|proposals|merge|rename|confirm|reject');
+        default: throw new Error('usage: assets discover|list|proposals|merge|unmerge|auto-merged|rename|confirm|reject');
       }
     }
     case 'locations': {

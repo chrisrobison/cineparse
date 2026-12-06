@@ -9,7 +9,7 @@ import { startServer } from '../server/server.js';
 import { capabilities } from '../ffmpeg.js';
 import { DEFAULT_PIPELINE, AI_STAGES } from '../stages/index.js';
 import { runSemantic, SEMANTIC_COMMANDS, printEstimate } from './semantic.js';
-import { dryRunPipeline, preflightAi } from '../pipeline.js';
+import { dryRunPipeline, preflightAi, resumeHint } from '../pipeline.js';
 import { parseTime, parseRange, timecode } from '../util/time.js';
 import { isAbort } from '../util/errors.js';
 import { parseArgs, num } from './args.js';
@@ -49,11 +49,11 @@ SEMANTIC (Phase 2; need a configured provider except where noted)
   providers add <id> --kind codex-cli|claude-cli [--command PATH] [--model NAME] [--batch-size n] [--concurrency n] [--max-image-edge px]   (subscription CLIs; no API key)
   providers detect [--kind codex-cli|claude-cli] [--json]        installed / version / logged in (asks the CLIs; never reads their credentials)
   providers test <id> | remove <id> | use <capability> <provider[:model]|none> | limit [-p project] total_usd|monthly_usd|max_calls|max_tokens <n|none>
-  analyze [--provider id[:model]] [--shots a,b] [--source id] [--force] [--dry-run] [--max-cost usd] [--allow-unpriced]
+  analyze [--provider id[:model]] [--shots a,b|shot_0003-shot_0010|3-10] [--range 10-60] [--source id] [--force] [--dry-run] [--max-cost usd] [--allow-unpriced]
   transcribe [--provider id[:model]] [--dry-run]
-  assets discover | list [--type t --status s] | proposals | merge <target> <from> | rename <id> <name> | confirm <id> | reject <id>   (no provider needed for edits)
-  locations [consolidate]          scenes identify|list|merge <t> <from>|split <scene> <shot>|sheets   (identify works without a provider)
-  dialogue [--source id --q text]  cost estimate [--stages a,b] [--json]      spend [--json]
+  assets discover | list [--type t --status s] | proposals | merge <target> <from> | unmerge <merge_id>|<target> <from> | auto-merged | rename <id> <name> | confirm <id> | reject <id>   (no provider needed for edits)
+  locations [consolidate]          scenes identify [--range a-b|--shots a-b]|list|merge <t> <from>|split <scene> <shot>|sheets   (identify works without a provider)
+  dialogue [--source id --q text]  cost estimate [--stages a,b] [--shots a-b] [--range a-b] [--json]      spend [--json]
 EXPORT
   export --format ${[...FORMATS, ...SEMANTIC_FORMATS].join('|')} [--out path]
 SERVER
@@ -214,7 +214,7 @@ async function run(cmd, args, f, ws, signal) {
       if (f.proxy) stages.push('proxy');
       if (f.previews) stages.push('previews');
       const p = getProject();
-      const ropts = { stages: [...new Set(stages)], ai: f.ai === true, maxCostUsd: f['max-cost'] !== undefined ? num(f['max-cost'], 'max-cost') : undefined, allowUnpriced: f['allow-unpriced'] === true, sourceIds: sourceIds(p) };
+      const ropts = { stages: [...new Set(stages)], ai: f.ai === true, maxCostUsd: f['max-cost'] !== undefined ? num(f['max-cost'], 'max-cost') : undefined, allowUnpriced: f['allow-unpriced'] === true, sourceIds: sourceIds(p), shots: f.shots, range: f.range && f.ai ? f.range : undefined };
       if (f['dry-run']) { const d = dryRunPipeline(p, ropts); console.log(`stages: ${d.stages.join(' > ')}`); if (d.estimate) printEstimate(d.estimate); else console.log(d.note); return 0; }
       if (f.ai) { const est = preflightAi(p, ropts); if (est) { console.log('AI pre-flight estimate:'); printEstimate(est); } }
       const ui = makeUi(p);
@@ -222,6 +222,7 @@ async function run(cmd, args, f, ws, signal) {
       try {
         const results = await runPipeline(p, { ...ropts, ...common(p), overrides: overridesFrom('run', f) });
         const code = summarize(results);
+        for (const r of results.filter((x) => x.partial)) console.log(`${r.stage}: PARTIAL (${r.stopped ?? 'stopped'}) - ${r.message}\n  to resume: ${resumeHint(r.stage, r.stopped)}`);
         console.log(`pipeline finished in ${((Date.now() - t) / 1000).toFixed(1)}s - ${p.db.get('SELECT COUNT(*) n FROM shots').n} shots`);
         return code;
       } finally { ui.stop(); }
@@ -237,6 +238,7 @@ async function run(cmd, args, f, ws, signal) {
       for (const s of p.sources()) console.log(`  ${s.id}  ${s.filename}  ${s.width ?? '?'}x${s.height ?? '?'} ${s.fps_avg ? s.fps_avg.toFixed(3) : '?'}fps${s.is_vfr ? ' VFR' : ''}  ${s.end_time ? timecode(s.end_time) : 'not probed'}  shots=${p.db.get('SELECT COUNT(*) n FROM shots WHERE source_id=?', s.id).n}`);
       const st = pipelineStatus(p);
       if (st.latest_runs.length) table(st.latest_runs.map((r) => ({ stage: r.stage, scope: r.scope, status: r.status, finished: r.finished_at ?? '', error: r.error ?? '' })), ['stage', 'scope', 'status', 'finished', 'error']);
+      for (const x of st.partial ?? []) console.log(`PARTIAL ${x.stage}${x.scope ? ' ' + x.scope : ''}: ${x.message ?? 'stopped early'}\n  to resume: ${x.resume}`);
       if (st.failed.length) console.log(`${st.failed.length} failed stage run(s); use: video-studio retry`);
       if (f.history) table(stageRuns(p, { limit: 30 }).map((r) => ({ id: r.id, stage: r.stage, scope: r.scope, status: r.status, started: r.started_at, msg: r.message ?? r.error ?? '' })), ['id', 'stage', 'scope', 'status', 'started', 'msg']);
       return 0;
