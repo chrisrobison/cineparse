@@ -5,7 +5,7 @@ Video analysis and production breakdown studio. Decompose any video into shots, 
 - **Phase 1 (deterministic, no AI):** probe, shot detection (hard cuts, fades, dissolves), reference frames, contact sheets, audio silence detection, manual boundary editing, exports, local web UI and API.
 - **Phase 2 (optional AI):** structured shot analysis, asset catalog, location consolidation, narrative scenes, transcription and dialogue. Providers: OpenAI-compatible HTTP (remote or local), plus Codex CLI and Claude Code CLI shell-outs that use your existing subscription logins.
 - **Phase 3 (production tools):** visual styles, canon + reinterpretation layer, deterministic versioned prompt generation (8 kinds, generator profiles), continuity notes, storyboards (HTML + real PDF), generated-media takes, comparison and assembly previews, batch prompt export. Works with no AI provider; an LLM is only an optional polish step. The Production view shows each shot's original beside its prompts and imported takes.
-- **Phase 4:** OpenArt image/video generation (through the `claude` CLI), continuity validation, automatic assembly with audio sync, batch runs and the series bible are implemented (backend, CLI, REST; see "Phase 4" below). The web UI does not drive them yet.
+- **Phase 4 (generation and assembly):** OpenArt image/video generation (through the `claude` CLI) behind an estimate/confirm gate, continuity validation, automatic assembly with audio sync, season batch runs and the series bible. Implemented end to end: backend, CLI, REST and web UI (see "Phase 4" below).
 
 The app is fully usable with no AI provider configured. Zero npm dependencies. The CLI command is `video-studio`.
 
@@ -62,7 +62,8 @@ Plain `run` stays deterministic. AI stages without a provider print "skipped - p
 3. **Shots**: *Player* (video, transport, neighbouring-shot strip) or *Browser* (grid/list, text + field filters, sorting, multi-select, bulk review status, virtualised). The inspector (right) edits review status, notes and tags and offers split / merge / remove boundary / re-extract / re-detect range. The Canvas timeline (bottom) supports zoom, pan, scrub, range selection, boundary dragging and a context menu.
 4. **Contact sheets**: overall and per-shot sheets with paging, zoom and regenerate.
 5. **Phase 2 pages** (real data once analysis has run; otherwise empty states with a call to action): AI settings (providers, per-capability selection, caps, cost estimates), Scenes, Characters / Locations / Props / Vehicles (with merge proposals, auto-merge review and audit history), Dialogue.
-6. **Phase 3 pages**: Production (per-shot original, prompt components with observed/inferred/adapted badges, versions and diffs, takes, side-by-side compare), Prompts (batch tools), Styles, Cast & Sets (locked attributes, adaptations, references), Continuity, Storyboard (HTML + PDF), Profiles, Generated media. The web UI does not drive Phase 4 yet (generation actions are disabled there; use the CLI or the API in docs/API.md).
+6. **Phase 3 pages**: Production (per-shot original, prompt components with observed/inferred/adapted badges, versions and diffs, takes, side-by-side compare), Prompts (batch tools), Styles, Cast & Sets (locked attributes, adaptations, references), Continuity, Storyboard (HTML + PDF), Profiles, Generated media.
+7. **Phase 4 pages**: Generate (estimate, confirm gate, job console with live status and credit use), per-take and per-shot Validation (deterministic and optional AI continuity checks with overrides), Assembly (audio modes, sync report, diff, OTIO/EDL/ffconcat/chapter exports), Batch (season runs with an aggregated estimate gate) and Series bible import/export. Nothing is spent until you confirm an estimate; the same actions remain available from the CLI and the API in docs/API.md.
 
 No mock data is ever shown.
 
@@ -107,7 +108,7 @@ SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `s
 
 ## Roadmap
 * **Done:** Phase 1 (deterministic breakdown, editing, exports), Phase 2 (optional AI analysis, assets, locations, scenes, dialogue, providers incl. Codex/Claude CLI), Phase 3 (styles, canon, prompts, continuity, storyboards, takes, comparison, assembly preview), each with CLI, API and web UI.
-* **Phase 4 (backend done; UI pending):** continuity validation, automatic assembly of generated shots, audio synchronisation, batch processing of whole seasons.
+* **Done:** Phase 4 (OpenArt generation, continuity validation, automatic assembly with audio sync, batch processing of whole seasons, series bible), with CLI, API and web UI. The project is now in end-to-end real-world testing, driving a shot-for-shot AI remake of an animated pilot episode.
 * **Later:** alternative detectors (PySceneDetect, TransNetV2), richer exports, collaboration.
 
 ## Extending
@@ -173,7 +174,7 @@ video-studio assemble run --audio-mode original   # chosen takes -> mp4, audio s
 video-studio batch import ./season --stages probe,detect,frames; video-studio batch run batch_001
 video-studio series export --out bible.json; video-studio series import bible.json --dry-run
 ```
-Phase 4 status: implemented (OpenArt generation, validation, assembly, batch, series bible). The web UI has not been updated for it yet.
+Phase 4 status: implemented in the backend, CLI, REST API and web UI (generation gate and job console, validation, assembly, batch and series pages). Recent fixes came from browser verification of the UI. Next is running a full episode through the pipeline and tuning prompts, validation thresholds and assembly from real results.
 
 ## License
 
