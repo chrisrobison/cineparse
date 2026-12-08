@@ -1,0 +1,60 @@
+# cineparse - Apache front door. Rendered by deploy/install.sh (placeholders @LIKE_THIS@).
+#
+#   /            static UI from @REPO@/web      (no PHP is ever executed from web/)
+#   /api/events  proxied straight to the Node worker (server-sent events)
+#   /media/*     proxied straight to the Node worker (video/frames with Range support)
+#   /api/*       PHP front controller (api/public/index.php): PHP-owned routes, else forwarded to the worker
+#
+# The worker listens on 127.0.0.1:@WORKER_PORT@ only.
+
+<IfModule !proxy_http_module>
+    LoadModule proxy_http_module libexec/apache2/mod_proxy_http.so
+</IfModule>
+
+Listen 127.0.0.1:@PORT@
+
+<VirtualHost 127.0.0.1:@PORT@>
+    ServerName localhost
+    DocumentRoot "@REPO@/web"
+    DirectoryIndex index.html
+
+    ProxyRequests Off
+    # ProxyPass runs before Alias, so these two win over the /api alias below.
+    ProxyPass /api/events http://127.0.0.1:@WORKER_PORT@/api/events flushpackets=on timeout=86400 retry=0
+    ProxyPass /media      http://127.0.0.1:@WORKER_PORT@/media      timeout=900 retry=0
+    # Worker down on a proxied path: let PHP wake it (the client retries).
+    ErrorDocument 503 /api/_wake
+
+    <IfModule headers_module>
+        Header always set X-Content-Type-Options nosniff
+    </IfModule>
+
+    <Directory "@REPO@/web">
+        Options -Indexes +FollowSymLinks
+        AllowOverride None
+        Require all granted
+        <FilesMatch "\.php$">
+            Require all denied
+        </FilesMatch>
+        <IfModule headers_module>
+            Header set Cache-Control "no-cache"
+        </IfModule>
+    </Directory>
+
+    Alias /api "@REPO@/api/public"
+    <Directory "@REPO@/api/public">
+        Options -Indexes
+        AllowOverride None
+        Require all granted
+        FallbackResource /api/index.php
+        <FilesMatch "\.php$">
+            SetHandler "proxy:fcgi://127.0.0.1:@FPM_PORT@"
+        </FilesMatch>
+        <Files ".user.ini">
+            Require all denied
+        </Files>
+    </Directory>
+
+    ErrorLog  "@LOGDIR@/apache-error.log"
+    CustomLog "@LOGDIR@/apache-access.log" common
+</VirtualHost>

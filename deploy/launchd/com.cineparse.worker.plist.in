@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- cineparse worker. Runs as you (so the claude / codex logins work). Started on demand when PHP writes the
+     wake file (WatchPaths), and restarted if it crashes (KeepAlive/SuccessfulExit=false). Rendered by deploy/install.sh. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.cineparse.worker</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@NODE@</string>
+        <string>@REPO@/bin/video-studio</string>
+        <string>serve</string>
+        <string>--host</string><string>127.0.0.1</string>
+        <string>--port</string><string>@WORKER_PORT@</string>
+    </array>
+    <key>WorkingDirectory</key><string>@REPO@</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key><string>@NODE_DIR@:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>WatchPaths</key>
+    <array><string>@WAKE@</string></array>
+    <key>KeepAlive</key>
+    <dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>StandardOutPath</key><string>@LOGDIR@/worker.log</string>
+    <key>StandardErrorPath</key><string>@LOGDIR@/worker.log</string>
+</dict>
+</plist>
