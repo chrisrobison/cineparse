@@ -1,0 +1,20 @@
+; cineparse PHP-FPM pool, run by launchd as you (not _www), so the API can read and write project data and
+; start the worker. Rendered by deploy/install.sh. Listens on loopback only.
+[global]
+pid = @LOGDIR@/php-fpm.pid
+error_log = @LOGDIR@/php-fpm.log
+daemonize = no
+
+[cineparse]
+listen = 127.0.0.1:@FPM_PORT@
+listen.allowed_clients = 127.0.0.1
+pm = dynamic
+pm.max_children = 8
+pm.start_servers = 2
+pm.min_spare_servers = 1
+pm.max_spare_servers = 3
+catch_workers_output = yes
+clear_env = no
+php_admin_value[error_log] = @LOGDIR@/php-error.log
+php_admin_flag[log_errors] = on
+php_admin_flag[display_errors] = off

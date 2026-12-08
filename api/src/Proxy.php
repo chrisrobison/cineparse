@@ -69,6 +69,7 @@ final class Proxy
             curl_setopt($ch, CURLOPT_POSTFIELDS, '');
         }
 
+        header('X-Served-By: node');
         $started = false;
         $status = 502;
         curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($c, string $line) use (&$started, &$status): int {

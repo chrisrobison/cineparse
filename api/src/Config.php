@@ -8,6 +8,7 @@ final class Config
 {
     public readonly string $root;
     public readonly string $runDir;
+    public readonly string $projectsRoot;
     public readonly string $wakeFile;
     public readonly string $workerHost;
     public readonly int $workerPort;
@@ -27,6 +28,7 @@ final class Config
                 $o = $j;
             }
         }
+        $this->projectsRoot = rtrim((string) ($o['projects_root'] ?? (getenv('VIDEO_STUDIO_PROJECTS') ?: $this->root . '/projects')), '/');
         $this->wakeFile = (string) ($o['wake_file'] ?? $this->runDir . '/wake');
         $this->workerHost = (string) ($o['worker_host'] ?? '127.0.0.1');
         $this->workerPort = (int) ($o['worker_port'] ?? 8787);

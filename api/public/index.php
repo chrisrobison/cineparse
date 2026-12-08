@@ -47,12 +47,29 @@ if (str_starts_with($path, '/api/_wake') || ($_SERVER['REDIRECT_STATUS'] ?? '') 
     Http::error(503, 'WORKER_STARTING', 'The worker is starting; retry in a moment', ['Retry-After' => '2']);
 }
 
-// --- PHP-owned routes
-$routes = require __DIR__ . '/../src/routes.php';
-foreach ($routes as [$m, $p, $handler]) {
-    if ($m === $method && $p === $path) {
-        $handler($config, $worker);
-        exit;
+// --- PHP-owned routes (Router + Request); a Fallback exception means "let Node answer"
+require_once __DIR__ . '/../src/Fallback.php';
+require_once __DIR__ . '/../src/Js.php';
+require_once __DIR__ . '/../src/Db.php';
+require_once __DIR__ . '/../src/Workspace.php';
+require_once __DIR__ . '/../src/Project.php';
+require_once __DIR__ . '/../src/Request.php';
+require_once __DIR__ . '/../src/Shots.php';
+require_once __DIR__ . '/../src/Router.php';
+
+$router = new Router(require __DIR__ . '/../src/routes.php');
+if ($hit = $router->match($method, $path)) {
+    [$handler, $params] = $hit;
+    $request = new Request($config, $worker, $method, $path);
+    $request->params = $params;
+    try {
+        $body = $handler($request);
+        header('X-Served-By: php');
+        Http::json(200, $body);
+    } catch (Fallback) {
+        // fall through to the worker
+    } catch (\Throwable $e) {
+        error_log('cineparse php route failed, falling back to node: ' . $e->getMessage());
     }
 }
 
