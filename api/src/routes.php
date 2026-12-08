@@ -19,4 +19,5 @@ return array_merge(
         }],
     ],
     require __DIR__ . '/routes/core.php',
+    require __DIR__ . '/routes/semantic.php',
 );

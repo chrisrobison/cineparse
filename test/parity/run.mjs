@@ -41,14 +41,15 @@ const urls = [];
 for (const c of CASES) for (const u of await c(ctx)) urls.push(u);
 
 let ok = 0, bad = 0, notPhp = 0;
-for (const u of urls) {
+for (const raw of urls) {
+  const expectNode = raw.startsWith('~'); const u = expectNode ? raw.slice(1) : raw;
   const [n, p] = await Promise.all([get(NODE, u), get(PHP, u)]);
   const problems = [];
   if (n.status !== p.status) problems.push(`status node=${n.status} php=${p.status}`);
   else if (n.json && p.json) problems.push(...diff(n.json, p.json));
   else if (n.text !== p.text) problems.push('non-JSON bodies differ');
-  if (p.served !== 'php') { notPhp++; problems.push(`not served by php (served-by=${p.served})`); }
+  if (expectNode ? p.served !== 'node' : p.served !== 'php') { notPhp++; problems.push(`served-by=${p.served}, expected ${expectNode ? 'node (fallback)' : 'php'}`); }
   if (problems.length) { bad++; console.log(`FAIL ${u}\n   ${problems.join('\n   ')}`); } else { ok++; if (verbose) console.log(`ok   ${u}`); }
 }
-console.log(`\n${ok} identical, ${bad} different (${notPhp} not served by PHP), ${urls.length} requests`);
+console.log(`\n${ok} identical, ${bad} different (${notPhp} served by the wrong side), ${urls.length} requests`);
 process.exit(bad ? 1 : 0);

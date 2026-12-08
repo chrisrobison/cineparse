@@ -31,4 +31,36 @@ export const CASES = [
     }
     return out;
   },
+
+  // ---- tranche B: scenes, sequences, catalog, dialogue, audit
+  async (c) => {
+    const out = [];
+    for (const p of await projects(c)) {
+      const P = `/api/projects/${p}`;
+      const src = (await c.node(`${P}/sources`)).sources;
+      const scenes = (await c.node(`${P}/scenes?include_merged=true`)).scenes ?? [];
+      const seqs = (await c.node(`${P}/sequences`)).sequences ?? [];
+      out.push(`${P}/scenes`, `${P}/scenes?detail=1`, `${P}/scenes?include_merged=true`, `${P}/scenes?include_merged=false`, `${P}/scenes?detail=1&include_merged=true`,
+        ...src.map((s) => `${P}/scenes?source=${s.id}`), ...seqs.slice(0, 3).map((s) => `${P}/scenes?sequence=${s.id}`),
+        `${P}/scenes/boundaries`, `${P}/scenes/boundaries?decision=cut`, `${P}/scenes/boundaries?decision=same`, ...src.map((s) => `${P}/scenes/boundaries?source=${s.id}`),
+        `${P}/scenes/unassigned`, `${P}/sequences`, `~${P}/scenes/scene_nope`,
+        ...scenes.slice(0, 40).map((s) => `${P}/scenes/${s.id}`));
+      const merged = scenes.filter((s) => s.merged_into).slice(0, 3); out.push(...merged.map((s) => `${P}/scenes/${s.id}`));
+
+      const assets = (await c.node(`${P}/catalog/assets?include_merged=true`)).assets ?? [];
+      out.push(`${P}/catalog/assets`, `${P}/catalog/assets?include_merged=true`, `${P}/catalog/assets?include_merged=false`, `${P}/catalog/assets?q=fry`, `${P}/catalog/assets?q=a`,
+        `${P}/catalog/assets?type=character`, `${P}/catalog/assets?type=location`, `${P}/catalog/assets?type=prop`, `${P}/catalog/assets?type=vehicle`, `~${P}/catalog/assets?type=bogus`,
+        `${P}/catalog/assets?status=proposed`, `${P}/catalog/assets?status=confirmed`, `${P}/catalog/assets?status=rejected`, `~${P}/catalog/assets?status=bogus`,
+        `${P}/catalog/assets?parent_id=${assets[0]?.id}`, `${P}/catalog/aliases`, `${P}/catalog/proposals`, `${P}/catalog/proposals?status=open`, `${P}/catalog/proposals?status=dismissed`,
+        `${P}/catalog/proposals?type=character`, `${P}/catalog/auto-merges`, `${P}/catalog/auto-merges?status=all`, `${P}/catalog/auto-merges?status=`, `${P}/catalog/auto-merges?limit=2`,
+        `~${P}/catalog/assets/asset_nope`, `${P}/audit`, `${P}/audit?limit=5`, `${P}/audit?entity_type=asset&limit=20`);
+      for (const a of assets.slice(0, 25)) out.push(`${P}/catalog/assets/${a.id}`, `${P}/catalog/assets/${a.id}/history?limit=5`, `${P}/catalog/proposals?asset=${a.id}`);
+      for (const a of assets.filter((x) => x.merged_into).slice(0, 3)) out.push(`${P}/catalog/assets/${a.id}`, `${P}/catalog/assets/${a.id}/history`);
+
+      out.push(`${P}/dialogue`, `${P}/dialogue?with_shots=1`, `${P}/dialogue?with_shots=1&limit=1000&offset=0`, `${P}/dialogue?limit=2&offset=1`, `${P}/dialogue?q=the`, `${P}/dialogue?kind=speech`,
+        `${P}/dialogue?edited=true`, `${P}/dialogue?edited=false`, `${P}/dialogue?from=5&to=60`, `${P}/dialogue?speaker=unknown`, `${P}/dialogue?shot=shot_0001`, `~${P}/dialogue?shot=nope`,
+        `${P}/speakers`, ...src.map((s) => `${P}/speakers?source=${s.id}`), `${P}/dialogue?limit=99999`);
+    }
+    return out;
+  },
 ];
