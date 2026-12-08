@@ -58,6 +58,7 @@ require_once __DIR__ . '/../src/Shots.php';
 require_once __DIR__ . '/../src/Catalog.php';
 require_once __DIR__ . '/../src/Scenes.php';
 require_once __DIR__ . '/../src/Dialogue.php';
+require_once __DIR__ . '/../src/Media.php';
 require_once __DIR__ . '/../src/Router.php';
 
 $router = new Router(require __DIR__ . '/../src/routes.php');

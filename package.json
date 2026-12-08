@@ -14,7 +14,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "serve": "node bin/video-studio serve",
-    "smoke:cli-providers": "node scripts/smoke-cli-providers.mjs"
+    "smoke:cli-providers": "node scripts/smoke-cli-providers.mjs",
+    "parity": "node test/parity/run.mjs"
   },
   "dependencies": {}
 }

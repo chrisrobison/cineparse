@@ -98,22 +98,28 @@ Real smoke test (opt-in, uses your subscription): `VS_REAL_CLI=1 npm run smoke:c
 Limitations: embeddings, transcription and diarization are not offered by the CLIs; latency is seconds per call; token counts come from what each CLI reports; estimates use a configurable per-call overhead.
 
 ## Running behind Apache + PHP (no babysitting)
-The Node server can run as a worker that you never start by hand. Apache serves the static UI from `web/` and sends `/api/*` to a small PHP front controller (`api/public/index.php`). PHP answers its own routes (`/api/worker/status`, `/api/worker/start`) and otherwise forwards the request to the Node worker, first making sure the worker is running. `/api/events` (SSE) and `/media/*` (video with Range) are proxied by Apache straight to the worker. No PHP is ever executed from `web/`, and PHP never generates HTML.
+The Node server can run as a worker that you never start by hand. Apache serves the static UI from `web/` and sends `/api/*` to a PHP front controller (`api/public/index.php`). PHP answers the plain read routes itself (projects, sources, shots, scenes, catalog, dialogue, takes, media ...; see `docs/PHP_API.md`) and forwards everything else to the Node worker, first making sure the worker is running. `/api/events` (SSE) and `/media/*` (video with Range) are proxied by Apache straight to the worker. No PHP is ever executed from `web/`, and PHP never generates HTML.
 
 ```
-deploy/install.sh            # render config, install + load the launchd agent (no sudo)
+deploy/install.sh            # render config, install + load the two launchd agents (no sudo)
 deploy/install.sh apache     # also link the vhost into /etc/apache2/other and reload Apache (sudo)
 deploy/install.sh uninstall
+npm run parity               # diff every PHP-owned route against the Node worker (stack must be running)
 ```
-UI: <http://localhost:8088/> (override with `PORT=`). Worker: `127.0.0.1:8787` only (`WORKER_PORT=`).
+UI: <http://localhost:8088/> (override with `PORT=`). Worker: `127.0.0.1:8787` only (`WORKER_PORT=`). PHP-FPM pool: `127.0.0.1:9001` (`FPM_PORT=`).
 
-How the worker stays up: Apache and PHP-FPM run as `_www`, but the worker must run as you (your `claude` / `codex` logins). So PHP never spawns it. It writes `run/wake`, which a per-user launchd agent (`com.cineparse.worker`) watches and answers by starting the worker. The agent also restarts the worker if it crashes (non-zero exit). A request that arrives while the worker is down waits for it to come up (typically well under a second). Logs: `run/worker.log`, `run/apache-error.log`. `bin/video-studio serve` still works on its own for development.
+Two per-user launchd agents (both run as you, not `_www`, so the `claude` / `codex` logins and the project files just work):
+* `com.cineparse.php`: a dedicated PHP-FPM pool, always on (launchd restarts it).
+* `com.cineparse.worker`: the Node worker. It starts on demand when PHP writes `run/wake` (`WatchPaths`) and is restarted if it crashes (non-zero exit). A request that arrives while the worker is down waits for it to come up (typically well under a second).
+
+Logs are in `run/` (`worker.log`, `php-fpm.log`, `php-error.log`, `apache-error.log`). `bin/video-studio serve` still works on its own for development.
 
 ## Documentation
 * `docs/ARCHITECTURE.md` modules, stage interface, cache/hash rules, detection algorithm
 * `docs/SCHEMA.md` SQLite schema and migrations
 * `docs/INTERCHANGE.md` project directory layout, `project.json`, CSV, OTIO, ffmpeg, bundle
 * `docs/API.md` HTTP API
+* `docs/PHP_API.md` which routes PHP owns, the fallback rule, the parity harness, and why writes stay in Node
 
 ## Architecture notes
 SQLite (`project.sqlite`) is the only authoritative store; `project.json` and `shots/*/metadata.json` are derived. CLI and server share the same services. Stages are `probe > detect > frames > contact_sheets`, plus `audio`, `proxy`, `previews`; each run records stage version, config hash, source hash and upstream hashes, so unchanged inputs are a cached no-op and an edit to one shot re-runs only that shot. Timestamps are decoded PTS (VFR safe).

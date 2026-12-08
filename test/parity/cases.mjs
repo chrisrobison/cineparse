@@ -63,4 +63,22 @@ export const CASES = [
     }
     return out;
   },
+
+  // ---- tranche C: takes, media, series links
+  async (c) => {
+    const out = [];
+    for (const p of await projects(c)) {
+      const P = `/api/projects/${p}`;
+      const takes = (await c.node(`${P}/takes`)).takes ?? [];
+      const media = (await c.node(`${P}/media`)).media ?? [];
+      out.push(`${P}/takes`, `${P}/takes?kind=video`, `${P}/takes?kind=keyframe`, `${P}/takes?status=pending`, `${P}/takes?status=approved`, `${P}/takes?chosen=true`, `${P}/takes?chosen=false`,
+        `${P}/takes?chosen=`, `~${P}/takes/take_nope`, `~${P}/media/media_nope`, `${P}/media`, `${P}/media?limit=3&offset=1`, `${P}/media?kind=generated`, `${P}/media?media_type=video`, `${P}/media?media_type=image`,
+        `${P}/series/links`, `~${P}/shots/shot_nope/takes`);
+      for (const t of takes.slice(0, 15)) out.push(`${P}/takes/${t.id}`, `${P}/takes?shot=${t.shot_id}`, `${P}/shots/${t.shot_id}/takes`, `${P}/media?shot=${t.shot_id}`);
+      for (const m of media.slice(0, 15)) out.push(`${P}/media/${m.id}`, `${P}/media?asset=${m.asset_id}`);
+      const shots = (await c.node(`${P}/shots?limit=3&frames=0`)).shots ?? [];
+      for (const s of shots) out.push(`${P}/shots/${s.id}/takes`);
+    }
+    return out;
+  },
 ];
