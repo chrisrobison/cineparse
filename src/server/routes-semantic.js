@@ -110,9 +110,9 @@ export function addSemanticRoutes({ add, proj, idle, startJob }) {
   add('POST', `${P}/catalog/assets/:id/unlink`, async (ctx) => ({ body: { asset: C.unlinkShot(proj(ctx), ctx.params.id, ctx.body.shot, ctx.body.role) } }));
   add('POST', `${P}/catalog/assets/:id/images`, async (ctx) => {
     const p = proj(ctx); const q = ctx.query;
-    if (q.shot_id || q.frame_id) { /* reference to an existing frame: no upload needed */ }
-    if (!ctx.raw?.length) throw badRequest('send the image bytes as the raw request body (Content-Type image/*); query: filename, note, shot_id, frame_id');
-    return { status: 201, body: { image: C.addImage(p, ctx.params.id, { buffer: ctx.raw, filename: q.filename, note: q.note ?? null, shot_id: q.shot_id ?? null, frame_id: q.frame_id ? Number(q.frame_id) : null }) } };
+    // a frame reference (frame_id, e.g. shot_0001_f2) needs no upload: the service copies the frame file
+    if (!q.frame_id && !ctx.raw?.length) throw badRequest('send the image bytes as the raw request body (Content-Type image/*), or pass frame_id to reference an existing frame; query: filename, note, shot_id, frame_id');
+    return { status: 201, body: { image: C.addImage(p, ctx.params.id, { buffer: q.frame_id ? undefined : ctx.raw, filename: q.filename, note: q.note ?? null, shot_id: q.shot_id ?? null, frame_id: q.frame_id ? String(q.frame_id) : null }) } };
   }, { raw: C.MAX_IMAGE_BYTES });
   add('DELETE', `${P}/catalog/assets/:id/images/:img`, async (ctx) => ({ body: C.removeImage(proj(ctx), ctx.params.id, Number(ctx.params.img)) }));
   add('GET', `${P}/catalog/assets/:id/history`, async (ctx) => { const p = proj(ctx); return { body: { history: C.assetHistory(p, C.resolveId(p, ctx.params.id), Number(ctx.query.limit) || 100) } }; });

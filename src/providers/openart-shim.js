@@ -14,6 +14,9 @@
 // `mcp_status` until the OpenArt server is `connected`, then sends the one user message. Tool RESULTS are read from the event stream
 // (the tool_result blocks), never from what the model typed back.
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -55,6 +58,22 @@ function userPrompt(calls) {
 }
 const blocksOf = (c) => (typeof c === 'string' ? [c] : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x?.text ?? '')) : []);
 const textOf = (c) => blocksOf(c).join('\n');
+
+/**
+ * The claude CLI replaces a tool result above ~50 KB (the OpenArt model catalog is ~68 KB) with
+ * "<persisted-output> ... Full output saved to: <file> ..." and deletes the file when the process exits, so it must be read
+ * while the CLI is still running. Only a .txt under ~/.claude/projects/**\/tool-results/ is ever read. Returns the blocks unchanged
+ * when there is no pointer or the file cannot be read.
+ */
+export function expandPersisted(blocks, { root = path.join(homedir(), '.claude', 'projects'), read = (f) => readFileSync(f, 'utf8') } = {}) {
+  const text = blocks.join('\n');
+  if (!text.includes('<persisted-output>')) return blocks;
+  const m = /Full output saved to:\s*(\S+\.txt)/.exec(text);
+  if (!m) return blocks;
+  const file = path.resolve(m[1]);
+  if (!file.startsWith(path.resolve(root) + path.sep) || !file.split(path.sep).includes('tool-results')) return blocks;
+  try { return [read(file)]; } catch { return blocks; }
+}
 /** a tool result is several text blocks: "[Resource link: <id>] <url>" lines (verified) and one JSON block. Returns { data, links } */
 export function parseToolText(blocks) {
   const links = []; let data;
@@ -122,7 +141,7 @@ export async function runShim({ calls, mode = 'read', command = 'claude', model 
         } else if (o.type === 'assistant') {
           for (const c of o.message?.content ?? []) if (c.type === 'tool_use') tool_uses.set(c.id, { id: c.id, name: c.name, input: c.input });
         } else if (o.type === 'user') {
-          for (const c of o.message?.content ?? []) if (c?.type === 'tool_result') tool_results.push({ id: c.tool_use_id, is_error: !!c.is_error, text: textOf(c.content), blocks: blocksOf(c.content) });
+          for (const c of o.message?.content ?? []) if (c?.type === 'tool_result') { const blocks = expandPersisted(blocksOf(c.content)); tool_results.push({ id: c.tool_use_id, is_error: !!c.is_error, text: blocks.join('\n'), blocks }); }
         } else if (o.type === 'result') {
           resultEv = o;
           try { child.stdin.end(); } catch { /* ignore */ }

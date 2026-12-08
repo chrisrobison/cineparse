@@ -116,6 +116,18 @@ test('analysis endpoints: get, edit (validated), review flag, revert; shot filte
   assert.equal((await api('DELETE', `${P()}/shots/${id}/analysis/edit`)).json.user_edited, false);
   assert.equal((await api('GET', `${P()}/shots/shot_9999/analysis`)).status, 404);
 });
+test('asset image from an existing shot frame needs no upload (frame_id, string ids)', async () => {
+  const shot = (await api('GET', `${P()}/shots?limit=1`)).json.shots[0];
+  const frame = (await api('GET', `${P()}/shots/${shot.id}`)).json.shot.frames[0];
+  const asset = (await api('POST', `${P()}/catalog/assets`, { type: 'location', name: 'Frame ref room' })).json.asset;
+  const r = await api('POST', `${P()}/catalog/assets/${asset.id}/images?shot_id=${shot.id}&frame_id=${frame.id}&note=ref`);
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.image.kind, 'shot_frame'); assert.equal(r.json.image.shot_id, shot.id); assert.equal(r.json.image.frame_id, frame.id);
+  assert.equal((await fetch(base + r.json.image.url)).status, 200);
+  assert.equal((await api('POST', `${P()}/catalog/assets/${asset.id}/images?frame_id=nope_f9`)).status, 404);
+  assert.equal((await api('POST', `${P()}/catalog/assets/${asset.id}/images`)).status, 400);  // neither bytes nor frame_id
+});
+
 test('catalog endpoints: list, patch, confirm, reject, merge, split, link, images (raw upload), proposals, aliases, history', async () => {
   const L = async (q = '') => (await api('GET', `${P()}/catalog/assets${q}`)).json.assets;
   const assets = await L(); assert.ok(assets.length >= 5);

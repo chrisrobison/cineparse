@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpDir, cleanup } from './helpers.js';
 import { makeFakeOpenArt, fixture } from './helpers/fake-openart.js';
-import { runShim, buildShimArgs, toolNamesOf, KNOWN_TOOLS, TOOL_PREFIX, parseToolText } from '../src/providers/openart-shim.js';
+import { runShim, buildShimArgs, toolNamesOf, KNOWN_TOOLS, TOOL_PREFIX, parseToolText, expandPersisted } from '../src/providers/openart-shim.js';
 import { OpenArtClient, classifyOpenArtError } from '../src/providers/openart-client.js';
 import { profileFromForm, buildParams, validateAgainst, profileIdFor, parseProfileId } from '../src/providers/openart-profiles.js';
 
@@ -160,4 +160,21 @@ test('buildParams: allowed durations, aspect mapping, enhance off, schema valida
   const bad = buildParams({ profile, form: f['vivix-w1:image2video'], prompt: 'x'.repeat(6000), duration: 5, refs: {} });
   assert.ok(bad.errors.some((e) => /startFrame is required/.test(e)) && bad.errors.some((e) => /limit is 5000/.test(e)));
   assert.deepEqual(validateAgainst({ type: 'object', properties: { a: { type: 'integer', maximum: 3 } }, additionalProperties: false }, { a: 5, b: 1 }).length, 2);
+});
+
+test('expandPersisted: follows the CLI "Full output saved to" pointer, but only inside <root>/**/tool-results/', () => {
+  const root = '/h/.claude/projects';
+  const ptr = (f) => `<persisted-output>\nOutput too large (68.5KB). Full output saved to: ${f}\n\nPreview (first 2KB):\n{"a"\n...\n</persisted-output>`;
+  const good = `${root}/-x-call-1/abc/tool-results/toolu_1.txt`;
+  const read = (f) => (f === good ? '{"models":[1,2,3]}' : (() => { throw new Error('should not read ' + f); })());
+  assert.deepEqual(expandPersisted([ptr(good)], { root, read }), ['{"models":[1,2,3]}']);
+  assert.deepEqual(parseToolText(expandPersisted([ptr(good)], { root, read })).data, { models: [1, 2, 3] });
+  const plain = ['{"ok":true}'];
+  assert.equal(expandPersisted(plain, { root, read }), plain);                        // no pointer: untouched
+  for (const bad of ['/etc/passwd', `${root}/../secret/tool-results/x.txt`, `${root}/p/notes.txt`, `/other/.claude/projects/p/tool-results/x.txt`]) {
+    const b = [ptr(bad)];
+    assert.equal(expandPersisted(b, { root, read }), b, bad);                         // outside root / not under tool-results: never read
+  }
+  const gone = [ptr(`${root}/p/tool-results/gone.txt`)];
+  assert.equal(expandPersisted(gone, { root, read: () => { throw new Error('ENOENT'); } }), gone); // unreadable: unchanged
 });
